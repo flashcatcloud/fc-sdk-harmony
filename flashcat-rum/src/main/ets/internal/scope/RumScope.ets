@@ -2,6 +2,12 @@
 export const APPLICATION_LAUNCH_VIEW: string = 'ApplicationLaunch';
 /** The view that holds a crash of a session that had no view, while the app was in the background. */
 export const BACKGROUND_VIEW: string = 'Background';
+/**
+ * The URLs of those two views: the reserved ones the Android and iOS SDKs send, which the
+ * backend and the console match to leave these views out of the pages users visit.
+ */
+export const APPLICATION_LAUNCH_VIEW_URL: string = 'com/datadog/application-launch/view';
+export const BACKGROUND_VIEW_URL: string = 'com/datadog/background/view';
 
 /**
  * Internal raw event passed down the scope hierarchy. Scopes react to these and

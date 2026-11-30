@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: the `ApplicationLaunch` and `Background` views now carry the reserved
+  view URLs the Android and iOS SDKs send (`com/datadog/application-launch/view`,
+  `com/datadog/background/view`) instead of their names. Queries that leave
+  these views out of the pages users visit (page lists, journeys, behaviour
+  analysis) match those URLs, so these views were counted as visited pages.
 - Every event carries `device.locale`, `device.locales` and
   `device.time_zone`; views, errors and app launches also carry
   `device.battery_level` and `device.power_saving_mode`, as on Android. A
