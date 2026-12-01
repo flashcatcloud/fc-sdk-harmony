@@ -28,7 +28,9 @@ import { VitalsCollector } from './vitals/VitalsCollector';
 import { AppLaunchTracker } from './startup/AppLaunchTracker';
 import { ActiveDeviceBeacon, HttpActiveBeaconSender } from './ActiveDeviceBeacon';
 import { DetachedDraw } from './scope/RumApplicationScope';
-import { APPLICATION_LAUNCH_VIEW, BACKGROUND_VIEW } from './scope/RumScope';
+import {
+  APPLICATION_LAUNCH_VIEW, APPLICATION_LAUNCH_VIEW_URL, BACKGROUND_VIEW, BACKGROUND_VIEW_URL
+} from './scope/RumScope';
 import { DrawnConfiguration } from './remoteconfig/RemoteConfigStore';
 import { SESSION_INACTIVITY_MS } from './scope/RumSessionScope';
 import { FIRST_PARTY_HOST_ATTRIBUTE, TRANSFER_TIMING_ATTRIBUTE } from './scope/RumResourceScope';
@@ -777,7 +779,7 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     for (const key of Object.keys(globalAttributes)) {
       viewAttributes[key] = globalAttributes[key];
     }
-    viewAttributes['view.url'] = viewName;
+    viewAttributes['view.url'] = viewName === BACKGROUND_VIEW ? BACKGROUND_VIEW_URL : APPLICATION_LAUNCH_VIEW_URL;
     const errorAttributes: Record<string, Object> = {};
     for (const key of Object.keys(viewAttributes)) {
       errorAttributes[key] = viewAttributes[key];

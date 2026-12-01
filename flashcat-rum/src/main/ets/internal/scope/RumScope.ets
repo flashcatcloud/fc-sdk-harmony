@@ -2,6 +2,12 @@
 export const APPLICATION_LAUNCH_VIEW: string = 'ApplicationLaunch';
 /** The view that holds a crash of a session that had no view, while the app was in the background. */
 export const BACKGROUND_VIEW: string = 'Background';
+/**
+ * The reserved URLs of those two views, which the backend and the console match to leave these
+ * views out of the pages users visit.
+ */
+export const APPLICATION_LAUNCH_VIEW_URL: string = 'flashcat/application-launch/view';
+export const BACKGROUND_VIEW_URL: string = 'flashcat/background/view';
 
 /**
  * Internal raw event passed down the scope hierarchy. Scopes react to these and

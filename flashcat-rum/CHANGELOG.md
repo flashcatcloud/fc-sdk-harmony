@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: the `ApplicationLaunch` and `Background` views now carry reserved view
+  URLs (`flashcat/application-launch/view`, `flashcat/background/view`) instead
+  of their names, so the launch view is no longer counted as a page users
+  visit (page lists, journeys, behaviour analysis). View names are unchanged.
 - Every event carries `device.locale`, `device.locales` and
   `device.time_zone`; views, errors and app launches also carry
   `device.battery_level` and `device.power_saving_mode`, as on Android. A

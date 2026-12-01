@@ -1,6 +1,6 @@
 import { FeatureScope, FlashcatContext, EventWriter, SdkCore, FlashcatLog } from '@flashcatcloud/core';
 import { util } from '@kit.ArkTS';
-import { RumScope, RumRawEvent, APPLICATION_LAUNCH_VIEW } from './RumScope';
+import { RumScope, RumRawEvent, APPLICATION_LAUNCH_VIEW, APPLICATION_LAUNCH_VIEW_URL } from './RumScope';
 import { RumViewScope } from './RumViewScope';
 import { RumEventAssembler, LaunchView, APP_LAUNCH_TTID, APP_LAUNCH_TTFD } from '../assembly/RumEventAssembler';
 import { StartupType } from '../startup/AppLaunchTracker';
@@ -318,10 +318,15 @@ export class RumSessionScope implements RumScope {
   }
 
   private startLaunchView(atMs: number, attributes: Record<string, Object>): void {
+    const viewAttributes: Record<string, Object> = {};
+    for (const k of Object.keys(attributes)) {
+      viewAttributes[k] = attributes[k];
+    }
+    viewAttributes['view.url'] = APPLICATION_LAUNCH_VIEW_URL;
     this.activeView = new RumViewScope(
       this.featureScope, this.core, this.applicationId, this.sessionId,
       APPLICATION_LAUNCH_VIEW, APPLICATION_LAUNCH_VIEW, util.generateRandomUUID(true), atMs,
-      attributes, this.draw, this.sampledOnError, this.collector);
+      viewAttributes, this.draw, this.sampledOnError, this.collector);
   }
 
   /** Keep a closed view alive (bounded) while it still owns in-flight resources,
