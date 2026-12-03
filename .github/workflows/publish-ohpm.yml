@@ -27,8 +27,8 @@ env:
   HARMONY_MODULES: "flashcat_core flashcat_rum flashcat_crash flashcat_trace flashcat_axios"
 
 jobs:
+  # Runs on every trigger, manual runs included, so nothing reaches ohpm without notes.
   release-notes:
-    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +38,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          bash .github/scripts/harmony-release-notes.sh "${TAG#harmony-sdk-v}" release-notes.md
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${TAG#harmony-sdk-v}"
+          else
+            VERSION="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' flashcat-core/oh-package.json5 | head -1)"
+          fi
+          bash .github/scripts/harmony-release-notes.sh "$VERSION" release-notes.md
 
       - uses: actions/upload-artifact@v4
         with:
@@ -49,7 +54,6 @@ jobs:
   publish-ohpm:
     name: Publish Harmony SDK packages to OHPM
     needs: release-notes
-    if: ${{ !cancelled() && ((github.ref_type == 'tag' && needs.release-notes.result == 'success') || (github.event_name == 'workflow_dispatch' && needs.release-notes.result == 'skipped')) }}
     runs-on: [self-hosted, macOS, harmony]
     environment: Production
     permissions:
@@ -308,6 +312,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail

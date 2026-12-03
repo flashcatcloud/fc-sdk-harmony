@@ -11,12 +11,27 @@ output="${2:?usage: harmony-release-notes.sh VERSION OUTPUT}"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-version_re="${version//./\\.}"
 included=()
+
+# Same heading rules as extract-release-notes.sh: CRLF stripped, fenced code ignored,
+# "v" prefix and "[...]" dropped, version compared literally.
+has_section() {
+  awk -v want="$version" '
+    { sub(/\r$/, "") }
+    /^```/ { infence = !infence; next }
+    !infence && /^## / {
+      v = $0
+      sub(/^## +/, "", v); sub(/^\[/, "", v); sub(/^v/, "", v); sub(/[] \t].*$/, "", v)
+      if (v == want) found = 1
+    }
+    END { exit !found }
+  ' "$1"
+}
 
 for name in core rum crash trace axios; do
   changelog="flashcat-${name}/CHANGELOG.md"
-  if [ "$name" != core ] && ! grep -Eq "^## \[?v?${version_re}([] \t]|$)" "$changelog"; then
+  [ -f "$changelog" ] || { echo "::error::$changelog does not exist" >&2; exit 1; }
+  if [ "$name" != core ] && ! has_section "$changelog"; then
     echo "No $version section in $changelog; leaving @flashcatcloud/$name out of the release notes."
     continue
   fi

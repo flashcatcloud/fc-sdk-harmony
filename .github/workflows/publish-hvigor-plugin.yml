@@ -23,8 +23,8 @@ permissions:
   contents: read
 
 jobs:
+  # Runs on every trigger, manual runs included, so nothing reaches npm without notes.
   release-notes:
-    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,8 +34,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${TAG#hvigor-plugin-v}"
+          else
+            VERSION="$(node -p "require('./hvigor-plugin/package.json').version")"
+          fi
           bash .github/scripts/extract-release-notes.sh \
-            --changelog hvigor-plugin/CHANGELOG.md --version "${TAG#hvigor-plugin-v}" \
+            --changelog hvigor-plugin/CHANGELOG.md --version "$VERSION" \
             --level 2 --output release-notes.md
 
       - uses: actions/upload-artifact@v4
@@ -47,7 +52,6 @@ jobs:
   publish:
     name: Publish hvigor-plugin to npm
     needs: release-notes
-    if: ${{ !cancelled() && ((github.ref_type == 'tag' && needs.release-notes.result == 'success') || (github.event_name == 'workflow_dispatch' && needs.release-notes.result == 'skipped')) }}
     runs-on: ubuntu-latest
     environment: Production
     defaults:
@@ -134,13 +138,15 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release edit "$TAG" --notes-file release-notes.md
+            gh release edit "$TAG" --notes-file release-notes.md --latest=false
           else
-            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --verify-tag
+            # hvigor-plugin has its own version line; the SDK release stays the latest one.
+            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --verify-tag --latest=false
           fi
 
   # Mirrors the notification jobs in publish-ohpm.yml. ignoreError keeps a broken
