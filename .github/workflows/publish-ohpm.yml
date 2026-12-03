@@ -27,8 +27,33 @@ env:
   HARMONY_MODULES: "flashcat_core flashcat_rum flashcat_crash flashcat_trace flashcat_axios"
 
 jobs:
+  # Runs on every trigger, manual runs included, so nothing reaches ohpm without notes.
+  release-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${TAG#harmony-sdk-v}"
+          else
+            VERSION="$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' flashcat-core/oh-package.json5 | head -1)"
+          fi
+          bash .github/scripts/harmony-release-notes.sh "$VERSION" release-notes.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harmony-release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
   publish-ohpm:
     name: Publish Harmony SDK packages to OHPM
+    needs: release-notes
     runs-on: [self-hosted, macOS, harmony]
     environment: Production
     permissions:
@@ -273,6 +298,30 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
+  github-release:
+    needs: [publish-ohpm, release-notes]
+    if: ${{ github.ref_type == 'tag' && needs.publish-ohpm.result == 'success' && needs.release-notes.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: harmony-release-notes
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --verify-tag
+          fi
+
   notify-success:
     needs: publish-ohpm
     runs-on: ubuntu-latest
@@ -322,7 +371,7 @@ jobs:
             }
 
   notify-failure:
-    needs: publish-ohpm
+    needs: [release-notes, publish-ohpm]
     runs-on: ubuntu-latest
     if: failure()
     steps:
