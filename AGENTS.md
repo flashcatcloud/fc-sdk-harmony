@@ -53,6 +53,20 @@ When `main` already carries work that must not ship yet, a patch (X.Y.Z+1) is cu
 
 `@flashcatcloud/hvigor-plugin` has its own version and tag prefix: `hvigor-plugin-vX.Y.Z`, handled by `publish-hvigor-plugin.yml`. Same rules: land on `main`, merge `main` into `publish`, tag the tip of `publish`.
 
+## Release notes
+
+Every release publishes the version's `CHANGELOG.md` sections as the GitHub Release body. The release workflows cut them out with `.github/scripts/extract-release-notes.sh` **before anything is published**, and the run fails when a required section is missing, empty, or present more than once. There is no fallback text.
+
+- Write user-facing changes only: what someone using the SDK will notice. Leave out CI, refactoring and test-only changes.
+- Heading: `## X.Y.Z` (the `Unreleased` section renamed in step 1 of the release).
+- `.github/scripts/extract-release-notes.sh` is shared by all Flashcat SDK repositories. Keep it byte-identical to the other copies.
+
+**SDK packages** (`publish-ohpm.yml`, via `.github/scripts/harmony-release-notes.sh`): `flashcat-core/CHANGELOG.md` must have a section for the version. Each other module (`rum`, `crash`, `trace`, `axios`) is included when its `CHANGELOG.md` has a section for the version and left out when it has none; a section that exists must not be empty. The Release body has one `## @flashcatcloud/<module>` block per included module.
+
+**hvigor plugin** (`publish-hvigor-plugin.yml`): `hvigor-plugin/CHANGELOG.md` must have a section for the version. Its Release is never marked as the repository's latest release.
+
+Manual runs on `publish` check the sections too (the version comes from `flashcat-core/oh-package.json5` or `hvigor-plugin/package.json`), so a manual publish cannot skip the notes. Only a tag push creates the GitHub Release.
+
 ## Public repository
 
 This repository is public, and its history cannot be rewritten. Commit messages, code comments, test names, branch names and pull request text describe the change on its technical merits only — no customer or user identifiers, no internal tickets, reports, environments or credentials, and no reference to how an issue was found. Write them in English.
