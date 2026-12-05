@@ -7,6 +7,7 @@ import { FlashcatCore } from '../main/ets/internal/FlashcatCore';
 import { EventWriter, Feature, FeatureScope } from '../main/ets/api/feature/Feature';
 import { FlashcatContext } from '../main/ets/api/context/FlashcatContext';
 import { FilePersistenceStrategy, Batch } from '../main/ets/internal/persistence/FilePersistenceStrategy';
+import { BatchSize } from '../main/ets/config/Batching';
 
 const QUOTA_BYTES: number = 4 * 1024 * 1024;
 const FLUSH_BYTES: number = 64 * 1024;
@@ -768,9 +769,9 @@ export default function bufferedWritesTests(): void {
 
     it('aFlushLateEnoughToBeClaimedKeepsTheNameOrderOfTheBatchesItWrote',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-        // As above, but the flush comes so late that another process may claim
-        // the first batch by now (and not yet the second): v1 goes to a new
-        // batch, which must still sort before the one holding v2.
+        // As above, but the flush comes far later, long after both windows:
+        // v1 goes to a new batch, which must still sort before the one
+        // holding v2 and v3.
         const batchAgeMs: number = 600;
         const app: FakeApp = new FakeApp();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum', batchAgeMs);
@@ -780,7 +781,6 @@ export default function bufferedWritesTests(): void {
         persistence.write(event(2));
         persistence.write(event(3));
         const realNow: () => number = Date.now;
-        // The first batch is past max(window, LARGE), the second is 400 ms short of it.
         Date.now = (): number => realNow() + 35000 - 400;
         try {
           await delay(20); // the timer fires
@@ -790,6 +790,169 @@ export default function bufferedWritesTests(): void {
           Date.now = realNow;
         }
         expect(JSON.stringify(seqs(drainAsLaterProcess(app, batchAgeMs, 120 * 1000)))).assertEqual('[1,2,3]');
+      });
+
+    it('aSynchronousFlushAfterTheWindowKeepsTheNameOrderOfTheBatchesItWrote',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // As aLateFlushKeepsTheNameOrderOfTheBatchesItWrote, but the late
+        // flush is a synchronous one (backgrounding, stop), not the timer.
+        const batchAgeMs: number = 600;
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum', batchAgeMs);
+        persistence.write(event(1)); // opens the first batch
+        const realNow: () => number = Date.now;
+        Date.now = (): number => realNow() + batchAgeMs + 100;
+        try {
+          persistence.write(event(2)); // past the window: a second batch
+          persistence.rollActive(); // the first batch's lines go to a new batch
+        } finally {
+          Date.now = realNow;
+        }
+        expect(JSON.stringify(seqs(drainAsLaterProcess(app, batchAgeMs, 120 * 1000)))).assertEqual('[1,2]');
+      });
+
+    it('aWriteAfterALateFlushGoesToTheRenamedActiveBatch',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // The late flush renames the active batch after the one it opens; a
+        // write after it must join the renamed batch, not the old name.
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy =
+          new FilePersistenceStrategy(app.context(), 'rum', BatchSize.LARGE);
+        persistence.write(event(1)); // opens the first batch, arms the flush timer
+        const realNow: () => number = Date.now;
+        Date.now = (): number => realNow() + 40 * 1000;
+        try {
+          persistence.write(event(2)); // past the window: a second batch, the active one
+          await delay(20 + 250); // the timer fires
+          await appendSettled(persistence);
+          persistence.write(event(3));
+          persistence.rollActive();
+          await appendSettled(persistence);
+        } finally {
+          Date.now = realNow;
+        }
+        expect(JSON.stringify(seqs(drainAsLaterProcess(app, BatchSize.LARGE, 120 * 1000)))).assertEqual('[1,2,3]');
+      });
+
+    it('aRetryThatFailedPartWayClosesItsBatch',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum');
+        const api: Record<string, Object> = fsApi();
+        const open: Object = api['open'];
+        const writeSync: Object = api['writeSync'];
+        let failOpens: number = 1;
+        let shortWrites: number = 1;
+        // The asynchronous open fails; the synchronous retry writes half its content.
+        api['open'] = (p: string, mode: number): Promise<Object> => failOpens-- > 0
+          ? Promise.reject(new Error('ENOENT'))
+          : (open as (p: string, mode: number) => Promise<Object>)(p, mode);
+        api['writeSync'] = (fd: number, content: string): number => shortWrites-- > 0
+          ? (writeSync as (fd: number, content: string) => number)(fd, content.slice(0, content.length / 2))
+          : (writeSync as (fd: number, content: string) => number)(fd, content);
+        let seq: number = 0;
+        try {
+          seq = startAnAppend(persistence, 0);
+          await appendSettled(persistence);
+          persistence.write(event(seq)); // written after the failure
+          persistence.write(event(seq + 1));
+          persistence.rollActive();
+          await appendSettled(persistence);
+        } finally {
+          api['open'] = open;
+          api['writeSync'] = writeSync;
+        }
+        // The fragment is the last line of its batch.
+        const dir: string = rumDir(app.filesDir);
+        const unterminated: string[] = fs.listFileSync(dir)
+          .filter((n: string) => n.startsWith('batch-') && !fs.readTextSync(`${dir}/${n}`).endsWith('\n'));
+        expect(unterminated.length).assertEqual(1);
+        const drained: string[] = drain(persistence, 10);
+        expect(allParse(drained)).assertTrue();
+        const got: number[] = seqs(drained);
+        const before: number = got.length - 2;
+        expect(before > 0 && before < seq).assertTrue();
+        expect(JSON.stringify(got)).assertEqual(JSON.stringify(range(before).concat([seq, seq + 1])));
+        persistence.wipeAll();
+      });
+
+    it('aFullDiskDoesNotOpenABatchPerFlush',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum');
+        const fields: Record<string, Object> = persistence as Object as Record<string, Object>;
+        const api: Record<string, Object> = fsApi();
+        const write: Object = api['write'];
+        const writeSync: Object = api['writeSync'];
+        // Every write fails before any byte lands.
+        api['write'] = (): Promise<Object> => Promise.reject(new Error('ENOSPC'));
+        api['writeSync'] = (): number => {
+          throw new Error('ENOSPC');
+        };
+        let seq: number = 0;
+        try {
+          for (let i: number = 0; i < 10; i++) {
+            if (i % 2 === 0) {
+              seq = startAnAppend(persistence, seq); // asynchronous, 64 KB
+              await appendSettled(persistence);
+            } else {
+              persistence.write(event(seq));
+              seq += 1;
+              persistence.flushBuffered(); // synchronous
+            }
+          }
+        } finally {
+          api['write'] = write;
+          api['writeSync'] = writeSync;
+        }
+        const dir: string = rumDir(app.filesDir);
+        expect(fs.listFileSync(dir).filter((n: string) => n.startsWith('batch-')).length <= 1).assertTrue();
+        let accounted: number = 0;
+        (fields['sizes'] as Map<string, number>).forEach((bytes: number) => {
+          accounted += bytes;
+        });
+        expect(accounted).assertEqual(0);
+        expect(fields['activeBytes'] as number).assertEqual(0);
+        expect(fields['bufferedBytes'] as number).assertEqual(0);
+        // Room again: the next event lands.
+        persistence.write(event(seq));
+        persistence.rollActive();
+        expect(JSON.stringify(seqs(drain(persistence, 10)))).assertEqual(`[${seq}]`);
+        persistence.wipeAll();
+      });
+
+    it('aPreConsentWriteThatFailedPartWayKeepsItsFragmentLast',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum');
+        const pendingDir: string = `${rumDir(app.filesDir)}/pending`;
+        const api: Record<string, Object> = fsApi();
+        const writeSync: Object = api['writeSync'];
+        let landed: number = 0; // fraction of the content a write lands
+        api['writeSync'] = (fd: number, content: string): number => {
+          if (landed === 0) {
+            throw new Error('ENOSPC');
+          }
+          return (writeSync as (fd: number, content: string) => number)(fd, content.slice(0, content.length * landed));
+        };
+        try {
+          landed = 1;
+          expect(persistence.writePending(event(0))).assertTrue();
+          landed = 0;
+          expect(persistence.writePending(event(1))).assertFalse(); // nothing landed: the file stays open
+          expect(fs.listFileSync(pendingDir).length).assertEqual(1);
+          landed = 0.5;
+          expect(persistence.writePending(event(2))).assertFalse(); // a fragment landed: the file is closed
+        } finally {
+          api['writeSync'] = writeSync;
+        }
+        expect(persistence.writePending(event(3))).assertTrue();
+        expect(fs.listFileSync(pendingDir).length).assertEqual(2);
+        persistence.migratePending();
+        expect(fs.listFileSync(pendingDir).length).assertEqual(0);
+        const drained: string[] = drain(persistence, 10);
+        expect(allParse(drained)).assertTrue();
+        expect(JSON.stringify(seqs(drained))).assertEqual('[0,3]');
       });
   });
 }

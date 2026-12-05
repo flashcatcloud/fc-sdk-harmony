@@ -22,18 +22,23 @@
   written: a batch waits while one written before it has events not yet on
   disk. The intake keeps the view update that arrives last, so a batch
   overtaken by a later one would overwrite the newer view state. Batch names
-  follow the same order, also when an append comes late, so a later process
-  or the upload extension uploads leftover batches in write order too.
+  keep the order the events were written in, also when an append comes after
+  its batch's window, so a later process or the upload extension uploads
+  leftover batches in write order too.
 - Events collected while consent was pending upload before the events written
   after the grant. The batch that was active when consent became pending
   used to take the later events too and upload them first.
 - A write is retried only when the file could not be opened. A write that
   failed part-way, or wrote only part of its content, is no longer repeated
-  (it duplicated the events already written) and closes its batch: later
-  events go to a new batch, so the incomplete last event is dropped on upload
-  instead of joining the next event in one invalid line, which made the
-  intake reject the whole batch. A failure to close the file after a
-  complete write no longer counts as a failed write.
+  (it duplicated the events already written). When it leaves a partial event
+  in the file, it closes the batch (or, before consent is granted, the
+  pre-consent file): later events go to a new one, so the partial event is
+  dropped on upload instead of joining the next event in one invalid line,
+  which made the intake reject the whole batch. A failure to close the file
+  after a complete write no longer counts as a failed write.
+- A full disk no longer creates an empty batch file for every failed write.
+  A write that lands nothing leaves its batch open, so the file-count quota
+  no longer evicts batches that hold events in favour of empty ones.
 - The active batch rolls 250 ms before its window ends, so it is complete on
   disk before another process may claim it, and the disk quota is enforced
   at every append.
