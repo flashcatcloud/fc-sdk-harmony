@@ -40,8 +40,8 @@ const UPLOADING_SUFFIX: string = '.uploading';
 const UPLOADING_RECOVERY_AGE_MS: number = 10 * 60 * 1000;
 // A batch created by ANOTHER process may still be that process's active file
 // (appended without any cross-process lock). Owners never append to a file older
-// than their roll window (shouldRoll opens a new one), so a foreign batch becomes
-// safe to claim once it is past the roll age plus slack for an in-flight append.
+// than max(their roll window, LARGE) (appendTarget), so a foreign batch becomes
+// safe to claim once it is past that age plus slack for an in-flight append.
 //
 // The window is per-process configuration, and the main process and the deferred
 // upload extension build their Configuration independently — nothing makes the
@@ -225,9 +225,9 @@ export class FilePersistenceStrategy implements UploadPersistence {
   }
 
   /**
-   * An owner never appends to a batch past its roll window: another process may
-   * claim a batch that old. Buffered lines reach disk up to FLUSH_DELAY_MS after
-   * they were written, so the active batch rolls that much early.
+   * Buffered lines reach disk up to FLUSH_DELAY_MS after they were written, so
+   * the active batch rolls that much early: its last lines normally reach disk
+   * within its window, well before another process may claim it (appendTarget).
    */
   private shouldRoll(now: number, incomingBytes: number): boolean {
     return (this.activeBytes + incomingBytes) > MAX_BATCH_BYTES || this.activeExpired(now);
@@ -348,12 +348,13 @@ export class FilePersistenceStrategy implements UploadPersistence {
       return true;
     }
     this.enforceQuota();
-    const pendings: BufferedAppend[] = this.buffered;
-    this.buffered = [];
-    this.bufferedBytes = 0;
     const now: number = Date.now();
     let ok: boolean = true;
-    for (const pending of pendings) {
+    // One at a time, so the batches behind each one are still in `buffered`
+    // for appendTarget and closeTorn to rename.
+    while (this.buffered.length > 0) {
+      const pending: BufferedAppend = this.buffered.shift() as BufferedAppend;
+      this.bufferedBytes -= pending.bytes;
       const name: string = this.appendTarget(pending, now);
       const content: string = pending.lines.join('');
       const result: AppendResult = FilePersistenceStrategy.append(`${this.rootDir}/${name}`, content);
@@ -369,8 +370,9 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * both the synchronous and the asynchronous path. True when the lines are
    * on disk. NOT_OPENED wrote nothing, so the append is retried once; after
    * WRITE_FAILED part of the content may be in the file already and a retry
-   * would duplicate it, so it is not retried: a torn last line is dropped on
-   * read (completeLines), the rest of these lines is lost.
+   * would duplicate it, so it is not retried: the batch is closed (closeTorn),
+   * its torn last line is dropped on read (completeLines), the rest of these
+   * lines is lost.
    */
   private settleAppend(result: AppendResult, name: string, content: string, pending: BufferedAppend): boolean {
     if (result === AppendResult.WRITTEN) {
@@ -380,22 +382,63 @@ export class FilePersistenceStrategy implements UploadPersistence {
       return this.healAndAppend(name, content, pending.bytes);
     }
     FlashcatLog.e(`append: ${pending.lines.length} events may be incomplete in ${name}`);
+    this.closeTorn(name);
     return false;
   }
 
   /**
+   * Nothing more is appended to a batch after a write to it failed part-way:
+   * the torn fragment must stay its last line, the only place completeLines
+   * drops one. A line appended after it would fuse with the fragment into one
+   * invalid line, and the intake rejects the whole request for it. Lines still
+   * buffered for the batch go to a continuation, which sorts right after it.
+   */
+  private closeTorn(name: string): void {
+    if (name === this.activeName) {
+      this.activeName = null;
+    }
+    for (const pending of this.buffered) {
+      if (pending.name === name) {
+        const continuation: string = this.continuationName(name);
+        this.sizes.set(continuation, pending.bytes);
+        this.releaseBytes(name, pending.bytes);
+        pending.name = continuation;
+      }
+    }
+  }
+
+  /** A letter sorts after the '.' of the suffix: `…-<rand>c<seq>.ndjson` follows `…-<rand>.ndjson`. */
+  private continuationName(name: string): string {
+    this.seq += 1;
+    return `${name.slice(0, name.length - BATCH_SUFFIX.length)}c${this.seq}${BATCH_SUFFIX}`;
+  }
+
+  /**
    * The file a buffered batch's lines go to: its own, unless an append to it is
-   * still in flight (it would land after these lines) or it is past its roll
-   * window (another process may claim it). Then the lines open a new batch. In
-   * the first case it is named after the batch it continues, so it sorts right
-   * after it and before every batch opened since; in the second only a new
-   * date keeps it from being claimed while it is written. These names order
-   * the batches for a later process, which drains this one's leftovers by
-   * name; this process drains its own in ownNames order, which the target
-   * joins here, as its lines are handed to the file system.
+   * still in flight (it would land after these lines) or another process may
+   * claim it by now. Then the lines open a new batch. In the first case it is
+   * named after the batch it continues, so it sorts right after it and before
+   * every batch opened since; in the second only a new date keeps it from
+   * being claimed while it is written.
+   *
+   * Invariant: the names of this instance's batches sort in the order their
+   * lines were written. A later process, or the upload extension, drains
+   * them by name, and the intake keeps the view update that arrives last;
+   * this process drains its own in ownNames order, which the target joins
+   * here, as its lines are handed to the file system. A new date breaks the
+   * name order against the batches opened since, so it is kept rare and then
+   * repaired:
+   * - Rare: an owner may append to a batch until another process may claim
+   *   it, not only until its own roll window ends. A foreign claim waits
+   *   foreignClaimAgeMs() = max(window, LARGE) + slack after creation, so
+   *   appending up to max(window, LARGE) leaves the same slack for an append
+   *   in flight; the roll window decides only when the active batch closes.
+   * - Repaired: lines are handed to the file system in write order, so every
+   *   batch opened since has lines still buffered behind these and nothing
+   *   on disk yet; those batches are renamed after the new one.
    */
   private appendTarget(pending: BufferedAppend, now: number): string {
-    const expired: boolean = (now - pending.createdMs) > this.batchAgeMs;
+    const expired: boolean = (now - pending.createdMs) > this.foreignClaimAgeMs() - FOREIGN_CLAIM_SLACK_MS;
     if (pending.name !== this.appendingName && !expired) {
       this.ownNames.add(pending.name); // a name seen before keeps its place
       return pending.name;
@@ -403,10 +446,9 @@ export class FilePersistenceStrategy implements UploadPersistence {
     let name: string;
     if (expired) {
       name = this.newBatchName(now);
+      this.renameBuffered(now);
     } else {
-      // A letter sorts after the '.' of the suffix: `…-<rand>c<seq>.ndjson` follows `…-<rand>.ndjson`.
-      this.seq += 1;
-      name = `${pending.name.slice(0, pending.name.length - BATCH_SUFFIX.length)}c${this.seq}${BATCH_SUFFIX}`;
+      name = this.continuationName(pending.name);
     }
     this.ownNames.add(name);
     this.sizes.set(name, pending.bytes);
@@ -415,6 +457,24 @@ export class FilePersistenceStrategy implements UploadPersistence {
       this.activeName = null;
     }
     return name;
+  }
+
+  /** Gives every buffered batch a new name, in buffer order (see appendTarget). */
+  private renameBuffered(now: number): void {
+    const renamed: Map<string, string> = new Map<string, string>();
+    for (const pending of this.buffered) {
+      let name: string | undefined = renamed.get(pending.name);
+      if (name === undefined) {
+        name = this.newBatchName(now);
+        renamed.set(pending.name, name);
+        this.sizes.set(name, this.sizes.get(pending.name) ?? 0);
+        this.sizes.delete(pending.name);
+      }
+      pending.name = name;
+    }
+    if (this.activeName !== null) {
+      this.activeName = renamed.get(this.activeName) ?? this.activeName;
+    }
   }
 
   /**
@@ -428,6 +488,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
       return true;
     }
     if (result === AppendResult.WRITE_FAILED) {
+      this.closeTorn(name);
       return false; // part of it may be on disk: the batch stays accounted
     }
     this.releaseBytes(name, bytes);
@@ -704,10 +765,8 @@ export class FilePersistenceStrategy implements UploadPersistence {
       // Never claim what may be the OTHER process's active file — its owner
       // appends with no cross-process lock, and claiming it silently loses
       // acknowledged writes (or clobbers them on a later restore).
-      const foreignClaimAgeMs: number = (this.batchAgeMs > FOREIGN_CLAIM_MIN_AGE_MS
-        ? this.batchAgeMs : FOREIGN_CLAIM_MIN_AGE_MS) + FOREIGN_CLAIM_SLACK_MS;
       if (!this.ownNames.has(originalName)
-        && createdMs > 0 && (now - createdMs) <= foreignClaimAgeMs) {
+        && createdMs > 0 && (now - createdMs) <= this.foreignClaimAgeMs()) {
         continue;
       }
       // The claim carries its own timestamp so stale-claim recovery is keyed on
@@ -761,6 +820,11 @@ export class FilePersistenceStrategy implements UploadPersistence {
       }
     }
     return order;
+  }
+
+  /** How old another process's batch must be before this one claims it. */
+  private foreignClaimAgeMs(): number {
+    return Math.max(this.batchAgeMs, FOREIGN_CLAIM_MIN_AGE_MS) + FOREIGN_CLAIM_SLACK_MS;
   }
 
   /**
@@ -1033,7 +1097,11 @@ export class FilePersistenceStrategy implements UploadPersistence {
     return buffer.byteLength(s, 'utf-8');
   }
 
-  /** One open, write and close. A failed close does not fail it: the content was written. */
+  /**
+   * One open, write and close. A failed close does not fail it: the content
+   * was written. A short write is WRITE_FAILED: part of the content is in
+   * the file, and a retry would write that part twice.
+   */
   private static append(path: string, content: string): AppendResult {
     let file: fs.File;
     try {
@@ -1044,8 +1112,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
     }
     let result: AppendResult = AppendResult.WRITE_FAILED;
     try {
-      fs.writeSync(file.fd, content);
-      result = AppendResult.WRITTEN;
+      result = FilePersistenceStrategy.writeResult(fs.writeSync(file.fd, content), content, path);
     } catch (e) {
       FlashcatLog.e(`append failed path=${path}: ${FilePersistenceStrategy.errorText(e)}`);
     }
@@ -1068,8 +1135,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
     }
     let result: AppendResult = AppendResult.WRITE_FAILED;
     try {
-      await fs.write(file.fd, content);
-      result = AppendResult.WRITTEN;
+      result = FilePersistenceStrategy.writeResult(await fs.write(file.fd, content), content, path);
     } catch (e) {
       FlashcatLog.e(`append failed path=${path}: ${FilePersistenceStrategy.errorText(e)}`);
     }
@@ -1079,6 +1145,15 @@ export class FilePersistenceStrategy implements UploadPersistence {
       // The descriptor is gone either way.
     }
     return result;
+  }
+
+  private static writeResult(written: number, content: string, path: string): AppendResult {
+    const expected: number = FilePersistenceStrategy.utf8Length(content);
+    if (written === expected) {
+      return AppendResult.WRITTEN;
+    }
+    FlashcatLog.e(`append failed path=${path}: wrote ${written} of ${expected} bytes`);
+    return AppendResult.WRITE_FAILED;
   }
 
   private static unlinkQuietly(path: string): void {

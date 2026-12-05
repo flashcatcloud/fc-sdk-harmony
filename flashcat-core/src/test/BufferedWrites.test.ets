@@ -139,6 +139,36 @@ function fsApi(): Record<string, Object> {
   return fs as Object as Record<string, Object>;
 }
 
+/** Blocks the event loop until `ms` have passed since `since`: a timer due meanwhile fires late. */
+function busyUntil(since: number, ms: number): void {
+  while (Date.now() - since <= ms) {
+    // spin
+  }
+}
+
+/** Every line parses as JSON (a fragment fused with the next line does not). */
+function allParse(lines: string[]): boolean {
+  for (const l of lines) {
+    try {
+      JSON.parse(l);
+    } catch (_e) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The lines of `dir`'s batches as a later process drains them: a new instance, past the foreign-claim age. */
+function drainAsLaterProcess(app: FakeApp, batchAgeMs: number, aheadMs: number): string[] {
+  const realNow: () => number = Date.now;
+  Date.now = (): number => realNow() + aheadMs;
+  try {
+    return drain(new FilePersistenceStrategy(app.context(), 'rum', batchAgeMs), 20);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
 class NoopFeature implements Feature {
   readonly name: string = 'rum';
   onInitialize(): void {}
@@ -640,6 +670,126 @@ export default function bufferedWritesTests(): void {
         const persistence: FilePersistenceStrategy = persistenceOf(core, 'rum');
         core.stop();
         expect(JSON.stringify(seqs(drain(persistence, 10)))).assertEqual('[0,1,2]');
+      });
+    it('aWriteThatFailedPartWayClosesItsBatch',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum');
+        const fields: Record<string, Object> = persistence as Object as Record<string, Object>;
+        const api: Record<string, Object> = fsApi();
+        const write: Object = api['write'];
+        let fail: boolean = true;
+        // Half the content lands (as on a full disk), then the write fails.
+        api['write'] = (fd: number, content: string): Promise<Object> => {
+          if (!fail) {
+            return (write as (fd: number, content: string) => Promise<Object>)(fd, content);
+          }
+          fail = false;
+          return (write as (fd: number, content: string) => Promise<Object>)(fd, content.slice(0, content.length / 2))
+            .then((): Promise<Object> => Promise.reject(new Error('ENOSPC')));
+        };
+        let torn: string = '';
+        let seq: number = 0;
+        try {
+          seq = startAnAppend(persistence, 0);
+          torn = fields['appendingName'] as string;
+          persistence.write(event(seq)); // buffered behind the failing append
+          await appendSettled(persistence);
+          expect(fields['activeName'] === torn).assertFalse();
+          persistence.write(event(seq + 1)); // written after the failure
+          persistence.rollActive();
+          await appendSettled(persistence);
+        } finally {
+          api['write'] = write;
+        }
+        const drained: string[] = drain(persistence, 10);
+        expect(allParse(drained)).assertTrue();
+        // The lines before the torn one, then the two written after it, in order.
+        const got: number[] = seqs(drained);
+        const before: number = got.length - 2;
+        expect(before > 0 && before < seq).assertTrue();
+        expect(JSON.stringify(got)).assertEqual(JSON.stringify(range(before).concat([seq, seq + 1])));
+        persistence.wipeAll();
+      });
+
+    it('aShortWriteIsAFailedWrite',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum');
+        const api: Record<string, Object> = fsApi();
+        const write: Object = api['write'];
+        const writeSync: Object = api['writeSync'];
+        let shortWrites: number = 2;
+        // Writes part of the content and reports how much, without an error.
+        api['write'] = (fd: number, content: string): Promise<Object> => shortWrites-- > 0
+          ? (write as (fd: number, content: string) => Promise<Object>)(fd, content.slice(0, content.length / 2))
+          : (write as (fd: number, content: string) => Promise<Object>)(fd, content);
+        api['writeSync'] = (fd: number, content: string): number => shortWrites-- > 0
+          ? (writeSync as (fd: number, content: string) => number)(fd, content.slice(0, content.length / 2))
+          : (writeSync as (fd: number, content: string) => number)(fd, content);
+        let seq: number = 0;
+        try {
+          seq = startAnAppend(persistence, 0); // asynchronous short write
+          await appendSettled(persistence);
+          persistence.write(event(seq));
+          expect(persistence.write(event(seq + 1), true)).assertFalse(); // synchronous short write
+          seq += 2;
+          persistence.write(event(seq));
+          persistence.rollActive();
+          await appendSettled(persistence);
+        } finally {
+          api['write'] = write;
+          api['writeSync'] = writeSync;
+        }
+        const drained: string[] = drain(persistence, 10);
+        expect(allParse(drained)).assertTrue();
+        expect(seqs(drained).indexOf(seq)).assertEqual(seqs(drained).length - 1);
+        persistence.wipeAll();
+      });
+
+    it('aLateFlushKeepsTheNameOrderOfTheBatchesItWrote',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // A later process drains this one's leftovers by name. v1 is buffered
+        // in the first batch; v2, written after that batch's window, opens a
+        // second one; the flush of v1 comes late, after the window.
+        const batchAgeMs: number = 600;
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum', batchAgeMs);
+        const t0: number = Date.now();
+        persistence.write(event(1)); // opens the first batch, arms the flush timer
+        busyUntil(t0, batchAgeMs - 200);
+        persistence.write(event(2)); // the first batch has rolled: a second one
+        busyUntil(t0, batchAgeMs + 50); // the timer fires late
+        await delay(20);
+        persistence.rollActive();
+        await appendSettled(persistence);
+        expect(JSON.stringify(seqs(drainAsLaterProcess(app, batchAgeMs, 60 * 1000)))).assertEqual('[1,2]');
+      });
+
+    it('aFlushLateEnoughToBeClaimedKeepsTheNameOrderOfTheBatchesItWrote',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // As above, but the flush comes so late that another process may claim
+        // the first batch by now (and not yet the second): v1 goes to a new
+        // batch, which must still sort before the one holding v2.
+        const batchAgeMs: number = 600;
+        const app: FakeApp = new FakeApp();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(app.context(), 'rum', batchAgeMs);
+        const t0: number = Date.now();
+        persistence.write(event(1));
+        busyUntil(t0, batchAgeMs - 100);
+        persistence.write(event(2));
+        persistence.write(event(3));
+        const realNow: () => number = Date.now;
+        // The first batch is past max(window, LARGE), the second is 400 ms short of it.
+        Date.now = (): number => realNow() + 35000 - 400;
+        try {
+          await delay(20); // the timer fires
+          persistence.rollActive();
+          await appendSettled(persistence);
+        } finally {
+          Date.now = realNow;
+        }
+        expect(JSON.stringify(seqs(drainAsLaterProcess(app, batchAgeMs, 120 * 1000)))).assertEqual('[1,2,3]');
       });
   });
 }

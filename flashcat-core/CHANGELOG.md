@@ -21,14 +21,19 @@
 - A process still uploads its batches in the order their events were
   written: a batch waits while one written before it has events not yet on
   disk. The intake keeps the view update that arrives last, so a batch
-  overtaken by a later one would overwrite the newer view state.
+  overtaken by a later one would overwrite the newer view state. Batch names
+  follow the same order, also when an append comes late, so a later process
+  or the upload extension uploads leftover batches in write order too.
 - Events collected while consent was pending upload before the events written
   after the grant. The batch that was active when consent became pending
   used to take the later events too and upload them first.
-- A synchronous write is retried only when the file could not be opened. A
-  write that failed part-way is no longer repeated (it duplicated the events
-  already written), and a failure to close the file after a complete write no
-  longer counts as a failed write.
+- A write is retried only when the file could not be opened. A write that
+  failed part-way, or wrote only part of its content, is no longer repeated
+  (it duplicated the events already written) and closes its batch: later
+  events go to a new batch, so the incomplete last event is dropped on upload
+  instead of joining the next event in one invalid line, which made the
+  intake reject the whole batch. A failure to close the file after a
+  complete write no longer counts as a failed write.
 - The active batch rolls 250 ms before its window ends, so it is complete on
   disk before another process may claim it, and the disk quota is enforced
   at every append.
