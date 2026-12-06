@@ -1,0 +1,6 @@
+{
+  name: "libflashcat_storage.so",
+  types: "./Index.d.ts",
+  version: "1.0.0",
+  description: "Event storage on memory-mapped segment files (internal to @flashcatcloud/core)."
+}

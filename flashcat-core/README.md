@@ -34,6 +34,16 @@ Declare in your app's `module.json5` (`requestPermissions`):
   `connectivity` context on every event degrades to `maybe` (unknown) instead of
   the real network status/interfaces.
 
+## Storage
+
+Events are written to memory-mapped files by a small native library that ships
+inside this package (`libflashcat_storage.so`, for arm64-v8a devices and the
+x86_64 emulator); there is nothing to configure. A stored event survives the
+app being killed, a native crash or a freeze (not a power loss), and is
+uploaded on the next launch or by the upload extension. Each feature keeps up to two 512 KB files reserved in advance, besides
+its 4 MB upload quota. When the disk is full, new events are dropped instead of
+risking a crash, until space is free again.
+
 ## Upload pacing
 
 Event uploads share the uplink with the app's own requests. On a narrow
@@ -74,7 +84,7 @@ const config = new ConfigurationBuilder('<client-token>', 'prod')
 enough — a cycle already in flight cannot be recalled. Gate uploads instead:
 `Flashcat.setTrackingConsent(TrackingConsent.PENDING)` stops every drain and
 buffers new events; `GRANTED` migrates the buffer back and resumes. Keep the
-pause short — the buffer is capped at 4 MB and evicts its oldest half when full.
+pause short — the buffer is capped at 4 MB and evicts its oldest events when full.
 Do not use `NOT_GRANTED` for this: it wipes collected data rather than buffering.
 
 **If event volume itself is the problem**, pacing only redistributes bytes.
@@ -83,10 +93,10 @@ Reduce events at the source with `RumConfigurationBuilder`'s
 `setEventMapper` returning `null` (drops individual events before they reach
 disk).
 
-> The cross-process claim guard waits out the largest supported batch window
-> before touching a batch another process created, so a configuration mismatch
-> between the two processes cannot lose data. Building the configuration once
-> and sharing it is still the recommended shape — see below.
+> A batch becomes visible to uploads only once it is complete, so the main
+> process and the upload extension may use different batch windows without
+> losing data. Building the configuration once and sharing it is still the
+> recommended shape — see below.
 
 ## Deferred upload (optional, background delivery)
 

@@ -25,3 +25,11 @@
   setUploadFrequency
   setBatchSize
   setBatchProcessingLevel
+# The native storage module's functions are looked up by name.
+-keep-property-name
+  open
+  append
+  seal
+  wipe
+  dropped
+  recover

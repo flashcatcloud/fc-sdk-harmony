@@ -106,13 +106,10 @@ export class FlashcatCore implements SdkCore {
     this.contextProvider = new ContextProvider(
       context, configuration,
       this.consent !== TrackingConsent.NOT_GRANTED && !backgroundProcess);
-    // A crash record is written while the process may be going down: the
-    // events buffered before it have to be on disk first.
-    this.crashPendingStore = new CrashPendingStore(context, !backgroundProcess,
-      () => this.features.forEach((r: RegisteredFeature) => r.persistence.flushBuffered()));
+    this.crashPendingStore = new CrashPendingStore(context, !backgroundProcess);
   }
 
-  /** Called by Flashcat.initialize. Flush buffered events when the app backgrounds. */
+  /** Called by Flashcat.initialize. Seals and uploads the written events when the app backgrounds. */
   initialize(): void {
     FlashcatLog.setEnabled(this.configuration.verbose);
     this.bus.setReceiver(CRASH_STORAGE_TARGET, this.crashPendingStore);
@@ -485,12 +482,8 @@ export class FlashcatCore implements SdkCore {
     } else {
       // → PENDING: stop uploading; new events buffer separately until a decision.
       // The persisted background job is cancelled too — an extension wake-up has
-      // nothing uploadable until the user decides. Events collected under the
-      // previous consent are written out now, under it.
-      this.features.forEach((r: RegisteredFeature) => {
-        r.persistence.flushBuffered();
-        r.scheduler.stop();
-      });
+      // nothing uploadable until the user decides.
+      this.features.forEach((r: RegisteredFeature) => r.scheduler.stop());
       this.deferredUploadRegistrar.deregister(this.deferredWorkOptions());
     }
   }
@@ -567,7 +560,7 @@ export class FlashcatCore implements SdkCore {
       // Each step on its own: a failing one must not skip the next (onStop
       // releases the feature's own timers and subscriptions).
       try {
-        r.persistence.stop(); // close buffered events so they're recovered next launch
+        r.persistence.rollActive(); // what was written becomes uploadable batches
       } catch (error) {
         FlashcatLog.e(`stop: ${r.feature.name} roll failed: ${error instanceof Error ? error.message : 'error'}`);
       }
@@ -691,9 +684,9 @@ export class FlashcatCore implements SdkCore {
         if (!isDir) {
           continue;
         }
-        // The configured batchSize is passed for consistency, but claim safety
-        // no longer depends on the two processes agreeing: the foreign-batch
-        // claim guard floors at the largest supported window.
+        // Upload only: this process writes no events, so it opens no segment
+        // of its own. Constructing it seals the segments a dead main process
+        // left; those of a live (even frozen) one are left alone.
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(this.context, name, this.configuration.batchSize);
         const uploader: DataUploader = new DataUploader(
@@ -865,14 +858,11 @@ class PersistenceEventWriter implements EventWriter {
       // A force-flush asks for an immediate upload. While the intake is failing
       // none can happen, so the event joins the active batch (which still rolls
       // on age) instead of closing it: offline, every failed request would
-      // otherwise open a new batch file and trigger a doomed upload.
-      // It is still written to disk at once: a force-flushed event (an error,
-      // a crash) may be the last thing the process does.
+      // otherwise open a new batch file and trigger a doomed upload. Either way
+      // the event survives the process: a force-flushed event (an error, a
+      // crash) may be the last thing the process does.
       const force: boolean = forceFlush === true && !this.backingOff();
-      let ok: boolean = this.persistence.write(line, force);
-      if (ok && forceFlush === true && !force) {
-        ok = this.persistence.flushBuffered();
-      }
+      const ok: boolean = this.persistence.write(line, force);
       if (ok && force) {
         this.flushTrigger();
       }

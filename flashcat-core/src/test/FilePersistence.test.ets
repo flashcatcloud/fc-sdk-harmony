@@ -38,67 +38,6 @@ function batchCount(context: common.Context): number {
   return fs.listFileSync(dir).filter((n: string) => n.endsWith('.ndjson')).length;
 }
 
-// The per-character count utf8Length used before it went native: the reference
-// the native count must match exactly, lone surrogates included.
-function loopUtf8Length(s: string): number {
-  let bytes: number = 0;
-  for (let i: number = 0; i < s.length; i++) {
-    const code: number = s.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xD800 && code <= 0xDBFF) {
-      const next: number = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
-      if (next >= 0xDC00 && next <= 0xDFFF) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-function hasSurrogate(text: string): boolean {
-  for (let i: number = 0; i < text.length; i++) {
-    const code: number = text.charCodeAt(i);
-    if (code >= 0xD800 && code <= 0xDFFF) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Deterministic so a failure reproduces: ASCII, two-byte, CJK, emoji pairs, and
-// lone or mismatched surrogates, in random order and length (0 included).
-function randomText(next: () => number): string {
-  const length: number = Math.floor(next() * 40);
-  let out: string = '';
-  for (let i: number = 0; i < length; i++) {
-    const kind: number = Math.floor(next() * 7);
-    if (kind === 0) {
-      out += String.fromCharCode(Math.floor(next() * 0x80));
-    } else if (kind === 1) {
-      out += String.fromCharCode(0x80 + Math.floor(next() * 0x780));
-    } else if (kind === 2) {
-      out += String.fromCharCode(0x4E00 + Math.floor(next() * 0x5200));
-    } else if (kind === 3) {
-      out += String.fromCharCode(0xD83D, 0xDE00 + Math.floor(next() * 0x50)); // emoji pair
-    } else if (kind === 4) {
-      out += String.fromCharCode(0xD800 + Math.floor(next() * 0x400)); // high, maybe lone
-    } else if (kind === 5) {
-      out += String.fromCharCode(0xDC00 + Math.floor(next() * 0x400)); // low, maybe lone
-    } else {
-      out += String.fromCharCode(0xE000 + Math.floor(next() * 0x2000));
-    }
-  }
-  return out;
-}
-
 export default function filePersistenceTests(): void {
   describe('FilePersistence', (): void => {
     it('migrationDropsEventsOlderThanRetentionWindow',
@@ -118,7 +57,7 @@ export default function filePersistenceTests(): void {
         expect(uploaded.indexOf('fresh') >= 0).assertTrue();
       });
 
-    it('fullPendingBufferEvictsOldestHalfNotNewWrites',
+    it('fullPendingBufferEvictsTheOldestNotNewWrites',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(fakeContext(), 'rum');
@@ -211,7 +150,7 @@ export default function filePersistenceTests(): void {
         expect(calls()['accessSync'] - before['access']).assertEqual(0); // no dir check per write
       });
 
-    it('filesAnotherProcessDeletedStopCountingAfterTheRescan',
+    it('evictionCountsWhatIsOnDiskNotWhatWasDeletedElsewhere',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const context: common.Context = fakeContext();
         const dir: string = `${(context as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
@@ -219,60 +158,27 @@ export default function filePersistenceTests(): void {
         for (let i: number = 0; i < 5; i++) {
           persistence.write(eventLine(Date.now(), `keep${i}`), true); // oldest, small
         }
-        const keep: string[] = fs.listFileSync(dir);
+        const keep: string[] = fs.listFileSync(dir).filter((n: string) => n.endsWith('.ndjson'));
         const big: string = 'x'.repeat(400 * 1024);
         for (let i: number = 0; i < 9; i++) { // + 3.6 MB, still under the 4 MB quota
           persistence.write(`{"marker":"old${i}","pad":"${big}"}`, true);
         }
+        expect(persistence.readNextBatch() !== null).assertTrue(); // a drain accounts for all of them
         // The deferred-upload process uploads and deletes the big ones.
         for (const n of fs.listFileSync(dir)) {
-          if (keep.indexOf(n) < 0) {
-            fs.unlinkSync(`${dir}/${n}`);
-          }
-        }
-        const realNow: () => number = Date.now;
-        Date.now = (): number => realNow() + 61 * 1000; // past the rescan interval
-        try {
-          for (let i: number = 0; i < 9; i++) {
-            persistence.write(`{"marker":"new${i}","pad":"${big}"}`, true);
-          }
-        } finally {
-          Date.now = realNow;
-        }
-        // Stale accounting would count 7.2 MB and evict the small, still
-        // undelivered batches to make room.
-        const left: string[] = fs.listFileSync(dir);
-        for (const n of keep) {
-          expect(left.indexOf(n) >= 0).assertTrue();
-        }
-      });
-
-    it('evictionCountsFromTheDirectoryNotStaleAccounting',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-        // Same as above, but the other process deletes inside the rescan window:
-        // eviction must still see the real bytes before deleting anything.
-        const context: common.Context = fakeContext();
-        const dir: string = `${(context as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
-        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
-        for (let i: number = 0; i < 5; i++) {
-          persistence.write(eventLine(Date.now(), `keep${i}`), true);
-        }
-        const keep: string[] = fs.listFileSync(dir);
-        const big: string = 'x'.repeat(400 * 1024);
-        for (let i: number = 0; i < 9; i++) {
-          persistence.write(`{"marker":"old${i}","pad":"${big}"}`, true);
-        }
-        for (const n of fs.listFileSync(dir)) {
-          if (keep.indexOf(n) < 0) {
+          if (n.endsWith('.ndjson') && keep.indexOf(n) < 0) {
             fs.unlinkSync(`${dir}/${n}`);
           }
         }
         for (let i: number = 0; i < 9; i++) {
           persistence.write(`{"marker":"new${i}","pad":"${big}"}`, true);
         }
+        persistence.readNextBatch();
+        // Stale accounting would count 7.2 MB and evict the small, still
+        // undelivered batches to make room.
         const left: string[] = fs.listFileSync(dir);
-        for (const n of keep) {
-          expect(left.indexOf(n) >= 0).assertTrue();
+        for (const n of keep) { // plain, or claimed by one of the drains
+          expect(left.some((l: string) => l.startsWith(n))).assertTrue();
         }
       });
 
@@ -286,30 +192,6 @@ export default function filePersistenceTests(): void {
         }
         // One listing per idle pass (the batch list), not two.
         expect(calls()['listFileSync'] - before).assertEqual(10);
-      });
-    it('utf8LengthMatchesThePerCharacterCountOnRandomText',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-        let seed: number = 20261127;
-        const next: () => number = (): number => {
-          seed = (seed * 1103515245 + 12345) % 2147483648;
-          return seed / 2147483648;
-        };
-        const fixed: string[] = ['', 'a', '\uD800', '\uDC00', '\uD800\uD800', '\uDC00\uD800', 'x\uD83D', '\uD83D\uDE00', '中文'];
-        let mismatches: number = 0;
-        let surrogateCases: number = 0;
-        for (let i: number = 0; i < 10000 + fixed.length; i++) {
-          const text: string = i < fixed.length ? fixed[i] : randomText(next);
-          if (hasSurrogate(text)) {
-            surrogateCases += 1;
-          }
-          if (FilePersistenceStrategy.utf8Length(text) !== loopUtf8Length(text)) {
-            mismatches += 1;
-          }
-        }
-        expect(mismatches).assertEqual(0);
-        expect(surrogateCases > 5000).assertTrue();
-        expect(FilePersistenceStrategy.utf8Length('\uD800')).assertEqual(3);
-        expect(FilePersistenceStrategy.utf8Length('\uD83D\uDE00')).assertEqual(4);
       });
   });
 }

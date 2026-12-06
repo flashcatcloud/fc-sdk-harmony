@@ -11,6 +11,7 @@ import {
 import { FlashcatContext } from '../main/ets/api/context/FlashcatContext';
 import { Flashcat } from '../main/ets/Flashcat';
 import { SdkCore } from '../main/ets/api/SdkCore';
+import { segmentText } from './SegmentFiles';
 
 let instanceSeq: number = 0;
 
@@ -66,7 +67,7 @@ function write(core: FlashcatCore, feature: string, marker: string, forceFlush: 
   }
 }
 
-/** Everything the feature has on disk: batches (plain and claimed) and the pending buffer. */
+/** Everything the feature has on disk: batches (plain and claimed), segments, and the same for pre-consent events. */
 function onDisk(context: common.Context, feature: string): string {
   const dir: string = `${filesDirOf(context)}/flashcat/${feature}`;
   let text: string = '';
@@ -84,6 +85,7 @@ function onDisk(context: common.Context, feature: string): string {
         text += fileIo.readTextSync(`${d}/${name}`);
       }
     }
+    text += segmentText(d);
   };
   read(dir);
   return text;
@@ -110,10 +112,9 @@ export default function clearAllDataTests(): void {
       storage({ 'type': 'crash_storage_write', 'incident_id': 'a1', 'serialized': '{"stack":"s"}' });
       storage({ 'type': 'crash_storage_write_last_view', 'serialized': '{"view":{}}' });
       storage({ 'type': 'crash_storage_write_loop', 'serialized': '[1]' });
-      // Control: everything is on disk before the call, except the active batch's
-      // event, which is still in the write buffer.
+      // Control: everything is on disk before the call, the active batch's event in its segment.
       expect(onDisk(context, 'rum').indexOf('rolled-rum') >= 0).assertTrue();
-      expect(onDisk(context, 'rum').indexOf('active-rum') >= 0).assertFalse();
+      expect(onDisk(context, 'rum').indexOf('active-rum') >= 0).assertTrue();
       expect(onDisk(context, 'trace').indexOf('rolled-trace') >= 0).assertTrue();
       expect((storage({ 'type': 'crash_storage_list' })['files'] as Array<Object>).length).assertEqual(1);
       expect((storage({ 'type': 'crash_storage_read_last_view' })['serialized'] as string).length > 0).assertTrue();
@@ -126,7 +127,7 @@ export default function clearAllDataTests(): void {
       expect(storage({ 'type': 'crash_storage_read_last_view' })['serialized'] as string).assertEqual('');
       // The crash-loop guard's hashes and timestamps are not collected data: they stay.
       expect(storage({ 'type': 'crash_storage_read_loop' })['serialized'] as string).assertEqual('[1]');
-      // stop() writes the write buffer synchronously: the buffered event was dropped too.
+      // stop() seals the active segment: the event in it was dropped too.
       core.stop();
       expect(onDisk(context, 'rum')).assertEqual('');
     });
