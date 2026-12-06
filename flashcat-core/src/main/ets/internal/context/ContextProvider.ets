@@ -50,6 +50,8 @@ export class ContextProvider {
   private systemEvents: commonEventManager.CommonEventSubscriber | null = null;
   /** The device as built by deviceNow(); dropped when a locale, time zone, power mode or battery reading changes. */
   private deviceCache: DeviceInfo | null = null;
+  /** The last snapshot: handed out again while its device, user and network are still the current ones. */
+  private snapshotCache: FlashcatContext | null = null;
 
   constructor(context: common.Context, configuration: Configuration, persistIdentity: boolean = true,
     nowMs: () => number = (): number => Date.now()) {
@@ -367,9 +369,35 @@ export class ContextProvider {
     }
   }
 
+  /**
+   * A copy of what the host passed, as on Android: a record it changes after the
+   * call is not reported, and snapshots can be shared until the next call.
+   */
   setUser(user: UserInfo): void {
     // Untyped callers can pass null; every event reads the user's fields.
-    this.user = user === null || user === undefined ? {} : user;
+    const next: UserInfo = {};
+    if (user === null || user === undefined) {
+      this.user = next;
+      return;
+    }
+    if (user.id !== undefined) {
+      next.id = user.id;
+    }
+    if (user.name !== undefined) {
+      next.name = user.name;
+    }
+    if (user.email !== undefined) {
+      next.email = user.email;
+    }
+    const extra: Record<string, Object> | undefined = user.extraInfo;
+    if (extra !== undefined && extra !== null) {
+      const copy: Record<string, Object> = {};
+      for (const k of Object.keys(extra)) {
+        copy[k] = extra[k];
+      }
+      next.extraInfo = copy;
+    }
+    this.user = next;
   }
 
   getUser(): UserInfo {
@@ -428,9 +456,17 @@ export class ContextProvider {
     return device;
   }
 
-  /** Snapshot the current context for event assembly. */
+  /**
+   * Snapshot the current context for event assembly. Every part is replaced, never
+   * changed in place, when it changes: the same snapshot is handed out until one is.
+   */
   snapshot(): FlashcatContext {
-    return {
+    const device: DeviceInfo = this.deviceNow();
+    const cached: FlashcatContext | null = this.snapshotCache;
+    if (cached !== null && cached.device === device && cached.user === this.user && cached.network === this.network) {
+      return cached;
+    }
+    this.snapshotCache = {
       env: this.configuration.env,
       variant: this.configuration.variant,
       service: this.configuration.service ?? this.bundleId,
@@ -439,11 +475,12 @@ export class ContextProvider {
       bundleId: this.bundleId,
       source: SOURCE,
       sdkVersion: SDK_VERSION,
-      device: this.deviceNow(),
+      device: device,
       user: this.user,
       anonymousId: this.anonymousId,
       network: this.network,
       featureContext: this.featureContext
     };
+    return this.snapshotCache;
   }
 }

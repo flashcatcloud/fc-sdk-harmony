@@ -56,6 +56,9 @@ class ActiveActionRecord {
 export class DefaultRumMonitor implements RumMonitor {
   private readonly applicationScope: RumApplicationScope;
   private readonly globalAttributes: Map<string, Object> = new Map<string, Object>();
+  // The global attributes as a record, until they change: what every event starts
+  // from. Never edited once built — events built from it are processed later.
+  private globalsRecord: Record<string, Object> | null = null;
   private readonly activeActions: Map<string, ActiveActionRecord> = new Map<string, ActiveActionRecord>();
   private keepAliveTimerId: number = -1;
   // Events over the turn budget, in call order; `queueHead` is the next one.
@@ -567,10 +570,12 @@ export class DefaultRumMonitor implements RumMonitor {
       return;
     }
     this.globalAttributes.set(key, value);
+    this.globalsRecord = null;
   }
 
   removeAttribute(key: string): void {
     this.globalAttributes.delete(key);
+    this.globalsRecord = null;
   }
 
   getAttributes(): Record<string, Object> {
@@ -583,6 +588,7 @@ export class DefaultRumMonitor implements RumMonitor {
 
   clearAttributes(): void {
     this.globalAttributes.clear();
+    this.globalsRecord = null;
   }
 
   /** Whether the running session is one kept on error that has not been released yet. */
@@ -652,7 +658,10 @@ export class DefaultRumMonitor implements RumMonitor {
       const startMs: number = Date.now();
       this.process(event);
       this.turnSpentMs += Date.now() - startMs;
-      this.scheduleTurnEnd();
+      if (this.turnSpentMs > 0) {
+        // Nothing to reset otherwise: the queue is empty and the budget untouched.
+        this.scheduleTurnEnd();
+      }
       return;
     }
     if (this.queue.length - this.queueHead >= MAX_QUEUED_EVENTS) {
@@ -746,19 +755,32 @@ export class DefaultRumMonitor implements RumMonitor {
     FlashcatLog.e(`rum.monitor: ${what} failed: ${error instanceof Error ? error.message : 'error'}`);
   }
 
+  /**
+   * The event's attributes: the global ones, then the call's. With none from the
+   * call they are the global record itself, which no scope edits.
+   */
   private raw(kind: string, attributes?: Record<string, Object>): RumRawEvent {
-    const globals: Record<string, Object> = {};
-    this.globalAttributes.forEach((v: Object, k: string) => {
-      globals[k] = v;
-    });
-    const attrs: Record<string, Object> = {};
-    for (const k of Object.keys(globals)) {
-      attrs[k] = globals[k];
+    let globals: Record<string, Object> | null = this.globalsRecord;
+    if (globals === null) {
+      const built: Record<string, Object> = {};
+      this.globalAttributes.forEach((v: Object, k: string) => {
+        built[k] = v;
+      });
+      this.globalsRecord = built;
+      globals = built;
     }
+    let attrs: Record<string, Object> = globals;
     // Untyped callers can pass null where attributes are optional.
     if (attributes !== undefined && attributes !== null) {
-      for (const k of Object.keys(attributes)) {
-        attrs[k] = attributes[k];
+      const keys: string[] = Object.keys(attributes);
+      if (keys.length > 0) {
+        attrs = {};
+        for (const k of Object.keys(globals)) {
+          attrs[k] = globals[k];
+        }
+        for (const k of keys) {
+          attrs[k] = attributes[k];
+        }
       }
     }
     return { kind, attributes: attrs, globalAttributes: globals, timestampMs: Date.now() };

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Less main-thread work per RUM call: the parts of an event that only change
+  with the context (`application`, `os`, `device`, `connectivity`, `usr`) are
+  built once per change instead of for every event, the global and view
+  attributes are copied only when they change, and a call that leaves the
+  per-turn budget untouched no longer arms a timer. Events are unchanged. An
+  event mapper still receives an event it may edit freely.
 - Fixed: the `ApplicationLaunch` and `Background` views now carry reserved view
   URLs (`flashcat/application-launch/view`, `flashcat/background/view`) instead
   of their names, so the launch view is no longer counted as a page users

@@ -19,6 +19,7 @@ import resourcePhasesTests from './ResourcePhases.test';
 import clearedSnapshotTests from './LastViewCleared.test';
 import viewAttributesTests from './ViewAttributes.test';
 import customTimingTests from './CustomTiming.test';
+import eventAssemblyTests from './EventAssembly.test';
 
 export default function testsuite(): void {
   crashReportTests();
@@ -39,6 +40,7 @@ export default function testsuite(): void {
   clearedSnapshotTests();
   viewAttributesTests();
   customTimingTests();
+  eventAssemblyTests();
   describe('flashcat-rum', (): void => {
     it('defaultMonitorIsNoOp', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const monitor = GlobalRumMonitor.get();

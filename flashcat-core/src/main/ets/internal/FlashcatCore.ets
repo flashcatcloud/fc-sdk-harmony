@@ -850,7 +850,9 @@ class PersistenceEventWriter implements EventWriter {
   write(event: Record<string, Object>, forceFlush?: boolean): boolean {
     const consent: TrackingConsent = this.consentSupplier();
     const eventType: Object | undefined = event['type'];
-    FlashcatLog.d(`write: type=${typeof eventType === 'string' ? eventType : '?'} consent=${consent} forceFlush=${forceFlush === true}`);
+    if (FlashcatLog.isEnabled()) { // every event passes here: no message is built unless it is logged
+      FlashcatLog.d(`write: type=${typeof eventType === 'string' ? eventType : '?'} consent=${consent} forceFlush=${forceFlush === true}`);
+    }
     if (consent === TrackingConsent.NOT_GRANTED) {
       return false;
     }

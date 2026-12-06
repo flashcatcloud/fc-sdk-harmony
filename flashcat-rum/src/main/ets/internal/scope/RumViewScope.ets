@@ -56,6 +56,9 @@ export class RumViewScope implements RumScope {
   // The view's own attributes: those it started with, then what
   // addViewAttributes / removeViewAttributes changed while it was open.
   private readonly attributes: Map<string, Object> = new Map<string, Object>();
+  // What viewAttributes() hands out with nothing to add, until the attributes change.
+  // Never edited: the events assembled from it are written later than it is built.
+  private ownAttributes: Record<string, Object> | null = null;
   // What this session was drawn under. Reported on the view document (the only
   // event type the backend builds session rows from), so a session can be
   // traced back to the settings that decided whether to keep it.
@@ -146,6 +149,10 @@ export class RumViewScope implements RumScope {
   }
 
   private viewAttributes(extra?: Record<string, Object>): Record<string, Object> {
+    const own: boolean = extra === undefined || Object.keys(extra).length === 0;
+    if (own && this.ownAttributes !== null) {
+      return this.ownAttributes;
+    }
     const attrs: Record<string, Object> = {};
     this.attributes.forEach((v: Object, k: string) => {
       attrs[k] = v;
@@ -160,6 +167,9 @@ export class RumViewScope implements RumScope {
     // auto-tracked view's URL into an opaque pageId, making views ungroupable.
     if (attrs['view.url'] === undefined) {
       attrs['view.url'] = this.key;
+    }
+    if (own) {
+      this.ownAttributes = attrs;
     }
     return attrs;
   }
@@ -194,11 +204,13 @@ export class RumViewScope implements RumScope {
         for (const k of Object.keys(event.attributes)) {
           this.attributes.set(k, event.attributes[k]);
         }
+        this.ownAttributes = null;
         return this;
       case 'removeViewAttributes':
         for (const k of event.attributeKeys ?? []) {
           this.attributes.delete(k);
         }
+        this.ownAttributes = null;
         return this;
       case 'addViewLoadingTime':
         if (this.takeLoadingTime(event)) {
