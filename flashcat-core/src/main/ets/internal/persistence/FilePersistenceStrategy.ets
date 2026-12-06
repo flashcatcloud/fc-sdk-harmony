@@ -78,8 +78,10 @@ export interface UploadPersistence {
  *
  * Upload order: the intake keeps the last view update to ARRIVE, so batches
  * must be uploaded in the order their events were written. Segments are sealed
- * in the order they were filled and batch names sort in that order, so every
- * process drains by name.
+ * in the order they were filled and batch names sort in that order, so a
+ * process claims batches by name. That orders the claims of one drainer only:
+ * the main process and the upload extension can claim consecutive batches and
+ * upload them concurrently, so arrival order across them is not guaranteed.
  *
  * PENDING (pre-consent) events go to a second segment store under `pending/`,
  * migrated into the main one on GRANTED or wiped on NOT_GRANTED. A disk quota
@@ -93,7 +95,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
   private readonly batchAgeMs: number;
   // The native segment stores, opened by the first write: the upload extension
   // only drains, and must not hold segments of its own. The pending one is
-  // let go once consent is decided; a store closes when its handle is collected.
+  // closed once consent is decided, which releases its segment locks.
   private writer: Object | null = null;
   private pendingWriter: Object | null = null;
   // Quota accounting without a stat per batch per drain: bytes per batch file
@@ -224,8 +226,9 @@ export class FilePersistenceStrategy implements UploadPersistence {
    */
   migratePending(): void {
     if (this.pendingWriter !== null) {
-      storage.seal(this.pendingWriter, false);
-      this.pendingWriter = null; // released with its reserved segment when collected
+      // Sealed and unlocked: a segment whose seal failed is now recoverable.
+      storage.close(this.pendingWriter);
+      this.pendingWriter = null;
     }
     storage.recover(this.pendingDir);
     const names: string[] = this.trimPending();
@@ -321,7 +324,8 @@ export class FilePersistenceStrategy implements UploadPersistence {
   wipePending(): void {
     if (this.pendingWriter !== null) {
       storage.wipe(this.pendingWriter);
-      this.pendingWriter = null; // released with its reserved segment when collected
+      storage.close(this.pendingWriter);
+      this.pendingWriter = null;
     }
     // Segments no live process holds become batches first, so they go too.
     storage.recover(this.pendingDir);

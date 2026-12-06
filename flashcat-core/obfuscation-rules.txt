@@ -32,4 +32,5 @@
   seal
   wipe
   dropped
+  close
   recover

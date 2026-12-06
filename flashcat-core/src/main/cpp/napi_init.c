@@ -37,12 +37,22 @@ static int args(napi_env env, napi_callback_info info, size_t want, napi_value *
     return napi_get_cb_info(env, info, &argc, argv, NULL, NULL) == napi_ok && argc >= want;
 }
 
-static fc_store *store_of(napi_env env, napi_value handle) {
+/* What a handle points to: the store, NULL once closed. */
+typedef struct {
+    fc_store *store;
+} fc_handle;
+
+static fc_handle *handle_of(napi_env env, napi_value value) {
     void *data = NULL;
-    if (handle == NULL || napi_get_value_external(env, handle, &data) != napi_ok) {
+    if (value == NULL || napi_get_value_external(env, value, &data) != napi_ok) {
         return NULL;
     }
-    return (fc_store *)data;
+    return (fc_handle *)data;
+}
+
+static fc_store *store_of(napi_env env, napi_value value) {
+    fc_handle *handle = handle_of(env, value);
+    return handle != NULL ? handle->store : NULL;
 }
 
 static int read_dir(napi_env env, napi_value value, char *dir) {
@@ -51,13 +61,18 @@ static int read_dir(napi_env env, napi_value value, char *dir) {
 }
 
 /*
- * A store lives as long as its handle: when the handle is collected, the
- * current segment is sealed and the background thread ends.
+ * A handle that is collected without close() still releases its store, but
+ * without sealing (no file is written on the collector's thread): its segments
+ * are unlocked and left for recover().
  */
-static void finalize_store(napi_env env, void *data, void *hint) {
+static void finalize_handle(napi_env env, void *data, void *hint) {
     (void)env;
     (void)hint;
-    fc_close((fc_store *)data);
+    fc_handle *handle = (fc_handle *)data;
+    if (handle->store != NULL) {
+        fc_close(handle->store, 0);
+    }
+    free(handle);
 }
 
 /* open(dir, capacity, maxAgeMs): a handle, or null. */
@@ -74,9 +89,18 @@ static napi_value js_open(napi_env env, napi_callback_info info) {
         max_age_ms < 0) {
         return result;
     }
-    fc_store *store = fc_open(dir, (uint32_t)capacity, (uint64_t)max_age_ms);
-    if (store != NULL && napi_create_external(env, store, finalize_store, NULL, &result) != napi_ok) {
-        fc_close(store);
+    fc_handle *handle = malloc(sizeof(fc_handle));
+    if (handle == NULL) {
+        return result;
+    }
+    handle->store = fc_open(dir, (uint32_t)capacity, (uint64_t)max_age_ms);
+    if (handle->store == NULL) {
+        free(handle);
+        return result;
+    }
+    if (napi_create_external(env, handle, finalize_handle, NULL, &result) != napi_ok) {
+        fc_close(handle->store, 0);
+        free(handle);
         napi_get_null(env, &result);
     }
     return result;
@@ -133,6 +157,21 @@ static napi_value js_dropped(napi_env env, napi_callback_info info) {
     return number(env, store != NULL ? (double)fc_dropped(store) : 0);
 }
 
+/*
+ * close(handle): seals the current segment, then releases the store and its
+ * locks, so that recover() can seal what could not be sealed. The handle is
+ * inert afterwards.
+ */
+static napi_value js_close(napi_env env, napi_callback_info info) {
+    napi_value argv[1];
+    fc_handle *handle = args(env, info, 1, argv) ? handle_of(env, argv[0]) : NULL;
+    if (handle != NULL && handle->store != NULL) {
+        fc_close(handle->store, 1);
+        handle->store = NULL;
+    }
+    return undefined(env);
+}
+
 /* recover(dir): the number of batch files written from segments no process owns. */
 static napi_value js_recover(napi_env env, napi_callback_info info) {
     napi_value argv[1];
@@ -150,6 +189,7 @@ static napi_value init(napi_env env, napi_value exports) {
         {"seal", NULL, js_seal, NULL, NULL, NULL, napi_default, NULL},
         {"wipe", NULL, js_wipe, NULL, NULL, NULL, napi_default, NULL},
         {"dropped", NULL, js_dropped, NULL, NULL, NULL, napi_default, NULL},
+        {"close", NULL, js_close, NULL, NULL, NULL, napi_default, NULL},
         {"recover", NULL, js_recover, NULL, NULL, NULL, napi_default, NULL},
     };
     napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);

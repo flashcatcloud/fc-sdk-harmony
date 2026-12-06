@@ -129,6 +129,30 @@ export default function segmentStorageTests(): void {
         expect(drainMarkers(persistence).join(',')).assertEqual('after');
       });
 
+    it('revokedPreConsentEventsLeaveNoSegmentAfterAFailedSeal',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // A grant whose pending seal fails (here: a file stands where the
+        // directory was, for a moment) must still release the segment, or a
+        // later revocation can neither seal nor delete it while this process
+        // lives.
+        const context: common.Context = fakeContext();
+        const pendingDir: string = `${rumDir(context)}/pending`;
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        persistence.writePending(event('revoked'));
+        fs.renameSync(pendingDir, `${pendingDir}-away`);
+        fs.closeSync(fs.openSync(pendingDir, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE));
+        persistence.migratePending();
+        fs.unlinkSync(pendingDir);
+        fs.renameSync(`${pendingDir}-away`, pendingDir);
+        expect(segmentText(pendingDir).indexOf('"revoked"') >= 0).assertTrue(); // the seal did fail
+
+        persistence.wipeAll();
+
+        expect(segmentText(pendingDir)).assertEqual('');
+        expect(fs.listFileSync(pendingDir).filter((n: string) => n.endsWith('.ndjson')).length).assertEqual(0);
+        expect(drainMarkers(persistence).length).assertEqual(0);
+      });
+
     it('anEventLargerThanABatchIsRefused',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         // MAX_EVENT_BYTES counts the newline.

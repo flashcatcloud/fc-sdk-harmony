@@ -85,8 +85,12 @@ void fc_wipe(fc_store *store);
 /* Events dropped because no segment could be preallocated. */
 uint64_t fc_dropped(const fc_store *store);
 
-/* Seals the current segment (fc_seal), stops the background thread and frees the store. */
-void fc_close(fc_store *store);
+/*
+ * Stops the background thread, unlocks the segments and frees the store. With
+ * `seal`, the current segment is sealed first (fc_seal); what is not sealed
+ * stays on disk, unlocked, for fc_recover.
+ */
+void fc_close(fc_store *store, int seal);
 
 /*
  * Seals the segments in `dir` that no process owns (see above). Returns the

@@ -158,7 +158,7 @@ static int test_sealed_batches_hold_every_event_in_write_order(void) {
     CHECK(lines == 2000, "lines=%ld", lines);
     CHECK(ordered, "batches out of write order");
     CHECK(count(dir, ".ndjson") > 30, "a 4 KB segment holds ~35 events: %d batches", count(dir, ".ndjson"));
-    fc_close(store);
+    fc_close(store, 1);
     CHECK(count(dir, ".seg") == 0, "close leaves no segment behind");
     return 0;
 }
@@ -172,7 +172,7 @@ static int test_an_event_larger_than_a_segment_is_refused(void) {
     CHECK(fc_append(store, big, 1024) == FC_TOO_LARGE, "a line and its newline must fit");
     CHECK(fc_append(store, big, 1023) == FC_OK, "exactly full");
     CHECK(fc_append(store, "y", 1) == FC_OK, "rolls");
-    fc_close(store);
+    fc_close(store, 1);
     return 0;
 }
 
@@ -192,7 +192,7 @@ static int test_a_segment_past_its_age_is_sealed(void) {
     int ordered;
     CHECK(drain(dir, &ordered) == 3 && ordered, "three events in order");
     CHECK(count(dir, ".ndjson") == 3, "one batch per window");
-    fc_close(store);
+    fc_close(store, 1);
     return 0;
 }
 
@@ -208,7 +208,20 @@ static int test_a_live_writers_segment_is_not_recovered(void) {
     CHECK(fc_seal(store, 0) == 0, "seal");
     int ordered;
     CHECK(drain(dir, &ordered) == 20 && ordered, "every event once, in order");
-    fc_close(store);
+    fc_close(store, 1);
+    return 0;
+}
+
+static int test_closing_without_a_seal_leaves_the_segment_for_recovery(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    fc_store *store = fc_open(dir, 65536, 60000);
+    CHECK(append_events(store, 0, 10, 10), "append");
+    fc_close(store, 0);
+    CHECK(count(dir, ".ndjson") == 0, "closing without a seal wrote a batch");
+    CHECK(fc_recover(dir) == 1, "the closed store's segment is unlocked and recovered");
+    int ordered;
+    CHECK(drain(dir, &ordered) == 10 && ordered, "every event once, in order");
     return 0;
 }
 
@@ -232,7 +245,7 @@ static int test_wipe_discards_the_current_and_queued_segments(void) {
     CHECK(fc_seal(store, 0) == 0, "seal");
     int ordered;
     CHECK(drain(dir, &ordered) == 3 && ordered, "only what was written after the wipe");
-    fc_close(store);
+    fc_close(store, 1);
     return 0;
 }
 
@@ -379,7 +392,7 @@ static int test_a_full_disk_drops_events_without_crashing(const char *small_fs) 
             _exit(6);
         }
         fc_seal(store, 0);
-        fc_close(store);
+        fc_close(store, 1);
         _exit(0);
     }
     int status = 0;
@@ -430,7 +443,7 @@ static int test_a_failed_seal_keeps_the_write_order(const char *small_fs) {
     int ordered;
     long lines = drain(dir, &ordered);
     CHECK(lines == 60 && ordered, "lines=%ld ordered=%d", lines, ordered);
-    fc_close(store);
+    fc_close(store, 1);
     return 0;
 }
 
@@ -459,6 +472,7 @@ int main(int argc, char **argv) {
     RUN(test_an_event_larger_than_a_segment_is_refused);
     RUN(test_a_segment_past_its_age_is_sealed);
     RUN(test_a_live_writers_segment_is_not_recovered);
+    RUN(test_closing_without_a_seal_leaves_the_segment_for_recovery);
     RUN(test_wipe_discards_the_current_and_queued_segments);
     RUN(test_a_killed_writer_loses_no_event);
     RUN(test_a_writer_killed_mid_append_leaves_no_partial_event);

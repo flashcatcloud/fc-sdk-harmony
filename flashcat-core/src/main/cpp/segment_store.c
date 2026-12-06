@@ -548,8 +548,10 @@ void fc_wipe(fc_store *store) {
 
 uint64_t fc_dropped(const fc_store *store) { return __atomic_load_n(&store->dropped, __ATOMIC_RELAXED); }
 
-void fc_close(fc_store *store) {
-    fc_seal(store, 0);
+void fc_close(fc_store *store, int seal) {
+    if (seal) {
+        fc_seal(store, 0);
+    }
     pthread_mutex_lock(&store->mu);
     store->stopping = 1;
     pthread_cond_broadcast(&store->cv);
