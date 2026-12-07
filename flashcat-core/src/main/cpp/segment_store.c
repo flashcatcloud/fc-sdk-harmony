@@ -52,11 +52,11 @@ struct fc_store {
     uint64_t max_age_ms;
     /* Owned by the calling thread. */
     fc_segment *active;
-    uint64_t active_opened_ms; /* the age of the active segment counts from here */
+    uint64_t active_opened_ms; /* monotonic_ms(); the age of the active segment counts from here */
     uint64_t last_created_ms;  /* batch names never go back in time, even when the clock does */
     uint32_t seq;
     uint64_t rng;
-    uint64_t retry_after_ms;
+    uint64_t retry_after_ms; /* monotonic_ms() */
     uint64_t dropped;
     /* Shared with the background thread, under mu. */
     pthread_mutex_t mu;
@@ -77,9 +77,33 @@ struct fc_store {
 
 static fc_header *header_of(const fc_segment *seg) { return (fc_header *)seg->map; }
 
+#ifdef FC_TEST_HOOKS
+/* Moves the wall clock, as a user or a time sync can: the tests check that only batch names follow it. */
+int64_t fc_test_wall_clock_shift_ms;
+/* Makes every seal take this long, as on a slow disk. */
+volatile int fc_test_seal_delay_ms;
+/* Keeps the background thread from sealing, so that segments pile up in the queue. */
+volatile int fc_test_hold_seals;
+#define SEALS_HELD() (fc_test_hold_seals != 0)
+#else
+#define SEALS_HELD() 0
+#endif
+
+/* Wall-clock time: names batch files only, the uploader orders them by it. */
 static uint64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#ifdef FC_TEST_HOOKS
+    ms += (uint64_t)fc_test_wall_clock_shift_ms;
+#endif
+    return ms;
+}
+
+/* Time for delays and ages: never jumps when the wall clock is changed. */
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
@@ -127,7 +151,10 @@ static int preallocate(int fd, off_t bytes) {
     }
     return ftruncate(fd, bytes) == 0 ? 0 : errno;
 #else
-    int err = posix_fallocate(fd, 0, bytes);
+    int err;
+    do {
+        err = posix_fallocate(fd, 0, bytes);
+    } while (err == EINTR);
     if (err != EOPNOTSUPP && err != ENOSYS) {
         return err;
     }
@@ -141,6 +168,9 @@ static int preallocate(int fd, off_t bytes) {
                 continue;
             }
             return errno;
+        }
+        if (w == 0) {
+            return ENOSPC; /* no progress: looping would never end */
         }
         off += w;
     }
@@ -291,6 +321,11 @@ static int write_batch(const char *dir, const fc_header *h, const uint8_t *paylo
  * the segment is left as it was.
  */
 static int seal_segment(const char *dir, fc_segment *seg) {
+#ifdef FC_TEST_HOOKS
+    if (fc_test_seal_delay_ms > 0) {
+        usleep((useconds_t)fc_test_seal_delay_ms * 1000u);
+    }
+#endif
     const fc_header *h = header_of(seg);
     uint32_t len = __atomic_load_n(&h->len, __ATOMIC_ACQUIRE);
     int err = write_batch(dir, h, seg->map + FC_HEADER_BYTES, len);
@@ -301,35 +336,42 @@ static int seal_segment(const char *dir, fc_segment *seg) {
 }
 
 /*
- * Seals the queued segments, oldest first. A segment that cannot be sealed
- * (a full disk) stays at the head of the queue, still locked, and the ones
- * behind it wait: sealing a newer one first would upload newer events before
- * older ones. The next seal request tries again. 0 or the errno.
+ * Seals the oldest queued segment. A segment that cannot be sealed (a full
+ * disk) stays at the head of the queue, still locked, and the ones behind it
+ * wait: sealing a newer one first would upload newer events before older
+ * ones. The next seal request tries again. 1 when a segment was sealed; 0
+ * when the queue is empty or *err says why the seal failed.
  */
-static int seal_queued(fc_store *store) {
-    int err = 0;
+static int seal_one_queued(fc_store *store, int *err) {
+    *err = 0;
     pthread_mutex_lock(&store->seal_mu);
-    for (;;) {
-        pthread_mutex_lock(&store->mu);
-        if (store->qlen == 0) {
-            store->seal_failed = 0;
-            pthread_mutex_unlock(&store->mu);
-            break;
-        }
-        fc_segment *seg = store->queue[store->qhead];
+    pthread_mutex_lock(&store->mu);
+    if (store->qlen == 0) {
+        store->seal_failed = 0;
         pthread_mutex_unlock(&store->mu);
-        err = seal_segment(store->dir, seg);
-        pthread_mutex_lock(&store->mu);
-        if (err != 0) {
-            store->seal_failed = 1;
-            pthread_mutex_unlock(&store->mu);
-            break;
-        }
+        pthread_mutex_unlock(&store->seal_mu);
+        return 0;
+    }
+    fc_segment *seg = store->queue[store->qhead];
+    pthread_mutex_unlock(&store->mu);
+    *err = seal_segment(store->dir, seg);
+    pthread_mutex_lock(&store->mu);
+    if (*err != 0) {
+        store->seal_failed = 1;
+    } else {
         store->qhead = (store->qhead + 1) % FC_QUEUE_MAX;
         store->qlen--;
-        pthread_mutex_unlock(&store->mu);
     }
+    pthread_mutex_unlock(&store->mu);
     pthread_mutex_unlock(&store->seal_mu);
+    return *err == 0;
+}
+
+/* Seals the queued segments, oldest first, up to one that fails. 0 or its errno. */
+static int seal_queued(fc_store *store) {
+    int err = 0;
+    while (seal_one_queued(store, &err)) {
+    }
     return err;
 }
 
@@ -337,7 +379,8 @@ static void *worker_main(void *arg) {
     fc_store *store = arg;
     pthread_mutex_lock(&store->mu);
     for (;;) {
-        if (store->stopping && (store->qlen == 0 || store->seal_failed)) {
+        /* Queued segments are not sealed on the way out: they are left, unlocked, for fc_recover. */
+        if (store->stopping) {
             break;
         }
         /* A spare first: a writer may be waiting for it, a seal waits for nobody. */
@@ -352,9 +395,11 @@ static void *worker_main(void *arg) {
             pthread_cond_broadcast(&store->cv);
             continue;
         }
-        if (store->qlen > 0 && !store->seal_failed) {
+        /* One at a time: a writer that needs a spare in between gets it before the next seal. */
+        if (store->qlen > 0 && !store->seal_failed && !SEALS_HELD()) {
             pthread_mutex_unlock(&store->mu);
-            seal_queued(store);
+            int err = 0;
+            seal_one_queued(store, &err);
             pthread_mutex_lock(&store->mu);
             continue;
         }
@@ -425,8 +470,7 @@ static fc_segment *take_spare(fc_store *store, uint64_t now) {
 }
 
 static int active_expired(const fc_store *store, uint64_t now) {
-    uint64_t opened = store->active_opened_ms;
-    return now < opened || now - opened > store->max_age_ms;
+    return now - store->active_opened_ms > store->max_age_ms;
 }
 
 fc_store *fc_open(const char *dir, uint32_t capacity, uint64_t max_age_ms) {
@@ -458,14 +502,14 @@ fc_store *fc_open(const char *dir, uint32_t capacity, uint64_t max_age_ms) {
 }
 
 char *fc_reserve(fc_store *store, size_t n, fc_result *result) {
-    if (n + 1 > store->capacity) {
+    if (n >= store->capacity) {
         *result = FC_TOO_LARGE;
         return NULL;
     }
-    uint64_t now = now_ms();
+    uint64_t now = monotonic_ms();
     if (store->active != NULL) {
         const fc_header *h = header_of(store->active);
-        int full = (size_t)h->len + n + 1 > store->capacity;
+        int full = n >= (size_t)(store->capacity - h->len);
         if (full || active_expired(store, now)) {
             if (enqueue(store, store->active)) {
                 store->active = NULL;
@@ -484,7 +528,8 @@ char *fc_reserve(fc_store *store, size_t n, fc_result *result) {
             return NULL;
         }
         fc_header *h = header_of(seg);
-        store->last_created_ms = now > store->last_created_ms ? now : store->last_created_ms;
+        uint64_t wall = now_ms();
+        store->last_created_ms = wall > store->last_created_ms ? wall : store->last_created_ms;
         h->created_ms = store->last_created_ms;
         h->seq = ++store->seq;
         h->rand = (uint32_t)(rng_next(&store->rng) % 1000000u);
@@ -514,7 +559,7 @@ fc_result fc_append(fc_store *store, const char *data, size_t n) {
 }
 
 int fc_seal(fc_store *store, int expired_only) {
-    if (store->active != NULL && (!expired_only || active_expired(store, now_ms()))) {
+    if (store->active != NULL && (!expired_only || active_expired(store, monotonic_ms()))) {
         if (enqueue(store, store->active)) {
             store->active = NULL;
         }
@@ -538,6 +583,7 @@ void fc_wipe(fc_store *store) {
         store->qhead = (store->qhead + 1) % FC_QUEUE_MAX;
         store->qlen--;
     }
+    store->seal_failed = 0; /* nothing left to retry */
     pthread_mutex_unlock(&store->mu);
     if (store->active != NULL) {
         segment_discard(store->active);
@@ -574,54 +620,38 @@ void fc_close(fc_store *store, int seal) {
     free(store);
 }
 
-/* Seals one segment if no process owns it. 1 when a batch file was written. */
-static int recover_one(const char *dir, const char *name) {
+/*
+ * Locks a segment of `dir` that no process owns: the segment, or NULL when it
+ * is held by a live process, already gone, or its path does not fit.
+ */
+static fc_segment *lock_unowned(const char *dir, const char *name) {
     fc_segment *seg = calloc(1, sizeof(fc_segment));
     if (seg == NULL) {
-        return 0;
+        return NULL;
     }
-    snprintf(seg->path, sizeof(seg->path), "%s/%s", dir, name);
-    seg->fd = open(seg->path, O_RDWR | O_CLOEXEC);
+    int n = snprintf(seg->path, sizeof(seg->path), "%s/%s", dir, name);
+    seg->fd = n < 0 || (size_t)n >= sizeof(seg->path) ? -1 : open(seg->path, O_RDWR | O_CLOEXEC);
     if (seg->fd < 0) {
         free(seg);
-        return 0;
+        return NULL;
     }
     struct stat st;
     if (flock(seg->fd, LOCK_EX | LOCK_NB) != 0 || fstat(seg->fd, &st) != 0 || st.st_nlink == 0) {
         segment_free(seg); /* owned by a live process, or already sealed by another one */
-        return 0;
+        return NULL;
     }
-    fc_header h;
-    int valid = st.st_size >= (off_t)FC_HEADER_BYTES &&
-                pread(seg->fd, &h, sizeof(h), 0) == (ssize_t)sizeof(h) && h.magic == FC_MAGIC &&
-                h.len <= h.capacity && (off_t)FC_HEADER_BYTES + (off_t)h.len <= st.st_size;
-    if (!valid || h.len == 0) {
-        segment_discard(seg); /* empty, or its creator died before the header was written */
-        return 0;
-    }
-    seg->map_bytes = FC_HEADER_BYTES + (size_t)h.len;
-    void *map = mmap(NULL, seg->map_bytes, PROT_READ, MAP_SHARED, seg->fd, 0);
-    if (map == MAP_FAILED) {
-        seg->map = NULL;
-        segment_free(seg);
-        return 0;
-    }
-    seg->map = map;
-    if (seal_segment(dir, seg) != 0) {
-        segment_free(seg); /* stays on disk for the next recovery */
-        return 0;
-    }
-    return 1;
+    return seg;
 }
 
-int fc_recover(const char *dir) {
+/* The names of the segment files in `dir`; *count of them. NULL when there are none. */
+static char **list_segments(const char *dir, size_t *count) {
+    *count = 0;
     DIR *d = opendir(dir);
     if (d == NULL) {
-        return 0;
+        return NULL;
     }
     size_t suffix = strlen(FC_SEGMENT_SUFFIX);
     char **names = NULL;
-    size_t count = 0;
     size_t cap = 0;
     struct dirent *entry;
     while ((entry = readdir(d)) != NULL) {
@@ -629,7 +659,7 @@ int fc_recover(const char *dir) {
         if (n <= suffix || strcmp(entry->d_name + n - suffix, FC_SEGMENT_SUFFIX) != 0) {
             continue;
         }
-        if (count == cap) {
+        if (*count == cap) {
             size_t next = cap == 0 ? 8 : cap * 2;
             char **grown = realloc(names, next * sizeof(char *));
             if (grown == NULL) {
@@ -638,17 +668,116 @@ int fc_recover(const char *dir) {
             names = grown;
             cap = next;
         }
-        names[count] = strdup(entry->d_name);
-        if (names[count] != NULL) {
-            count++;
+        names[*count] = strdup(entry->d_name);
+        if (names[*count] != NULL) {
+            (*count)++;
         }
     }
     closedir(d);
-    int recovered = 0;
+    return names;
+}
+
+static void free_names(char **names, size_t count) {
     for (size_t i = 0; i < count; i++) {
-        recovered += recover_one(dir, names[i]);
         free(names[i]);
     }
     free(names);
+}
+
+/* A locked segment to recover, and where its events go in the write order. */
+typedef struct {
+    fc_segment *seg;
+    uint64_t created_ms;
+    uint32_t seq;
+} fc_orphan;
+
+static int compare_orphans(const void *a, const void *b) {
+    const fc_orphan *x = a;
+    const fc_orphan *y = b;
+    if (x->created_ms != y->created_ms) {
+        return x->created_ms < y->created_ms ? -1 : 1;
+    }
+    return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
+
+/*
+ * Locks and maps the segment if no process owns it and it holds events.
+ * An empty or damaged segment is deleted; a segment of another format
+ * version is left as it is.
+ */
+static int take_orphan(const char *dir, const char *name, fc_orphan *out) {
+    fc_segment *seg = lock_unowned(dir, name);
+    if (seg == NULL) {
+        return 0;
+    }
+    struct stat st;
+    fc_header h;
+    int valid = fstat(seg->fd, &st) == 0 && st.st_size >= (off_t)FC_HEADER_BYTES &&
+                pread(seg->fd, &h, sizeof(h), 0) == (ssize_t)sizeof(h) && h.magic == FC_MAGIC;
+    if (valid && h.version != FC_VERSION) {
+        segment_free(seg); /* written by another version of this library: not ours to read or delete */
+        return 0;
+    }
+    valid = valid && h.len <= h.capacity && (off_t)FC_HEADER_BYTES + (off_t)h.len <= st.st_size;
+    if (!valid || h.len == 0) {
+        segment_discard(seg); /* empty, or its creator died before the header was written */
+        return 0;
+    }
+    seg->map_bytes = FC_HEADER_BYTES + (size_t)h.len;
+    void *map = mmap(NULL, seg->map_bytes, PROT_READ, MAP_SHARED, seg->fd, 0);
+    if (map == MAP_FAILED) {
+        segment_free(seg);
+        return 0;
+    }
+    seg->map = map;
+    out->seg = seg;
+    out->created_ms = h.created_ms;
+    out->seq = h.seq;
+    return 1;
+}
+
+int fc_recover(const char *dir) {
+    if (strlen(dir) + 64 >= FC_PATH_MAX) {
+        return 0;
+    }
+    size_t count = 0;
+    char **names = list_segments(dir, &count);
+    fc_orphan *orphans = count > 0 ? calloc(count, sizeof(fc_orphan)) : NULL;
+    size_t taken = 0;
+    for (size_t i = 0; orphans != NULL && i < count; i++) {
+        taken += (size_t)take_orphan(dir, names[i], &orphans[taken]);
+    }
+    free_names(names, count);
+    /*
+     * Oldest first, and none after one that fails (a full disk): like
+     * seal_queued, so that a newer batch is never there before an older one.
+     */
+    qsort(orphans, taken, sizeof(fc_orphan), compare_orphans);
+    int recovered = 0;
+    int failed = 0;
+    for (size_t i = 0; i < taken; i++) {
+        if (!failed && seal_segment(dir, orphans[i].seg) == 0) {
+            recovered++;
+        } else {
+            failed = 1;
+            segment_free(orphans[i].seg); /* stays on disk for the next recovery */
+        }
+    }
+    free(orphans);
     return recovered;
+}
+
+int fc_discard_unowned(const char *dir) {
+    size_t count = 0;
+    char **names = list_segments(dir, &count);
+    int discarded = 0;
+    for (size_t i = 0; i < count; i++) {
+        fc_segment *seg = lock_unowned(dir, names[i]);
+        if (seg != NULL) {
+            segment_discard(seg);
+            discarded++;
+        }
+    }
+    free_names(names, count);
+    return discarded;
 }

@@ -16,7 +16,17 @@
   thread, so starting a new batch does not stall the main thread. Each feature
   keeps up to two of them (about 1 MB) besides its 4 MB quota. On a full disk
   new events are dropped, instead of risking a crash, until space is free
-  again (the drops are reported in the verbose log).
+  again (the drops are reported in the verbose log). Changing the device clock
+  does not hold back new events or split batches early. The 4 MB quota (and
+  the pre-consent one) is kept while uploads are paused or the device is
+  offline, not only when a batch is uploaded.
+- Stopping the SDK writes out what was recorded and releases the storage
+  (its background thread, the file reserved in advance and the file locks):
+  an SDK initialized again in the same process uploads everything the stopped
+  one recorded.
+- Revoking consent and `clearAllData` delete the events a process that died
+  left behind without writing them out first, so they are gone on a full disk
+  too.
 - Batches are uploaded in the order their events were written, by every
   process: the intake keeps the view update that arrives last, so a batch
   overtaken by a later one would overwrite the newer view state.

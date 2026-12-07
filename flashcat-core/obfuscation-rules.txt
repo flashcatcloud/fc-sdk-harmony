@@ -25,12 +25,16 @@
   setUploadFrequency
   setBatchSize
   setBatchProcessingLevel
-# The native storage module's functions are looked up by name.
+# The native storage module's functions are looked up by name. Apps that
+# obfuscate property names compile the SDK's code too, so they need these:
+# the names are the SDK's own (fc prefix), and keeping them exempts nothing
+# of the app's.
 -keep-property-name
-  open
-  append
-  seal
-  wipe
-  dropped
-  close
-  recover
+  fcOpen
+  fcAppend
+  fcSeal
+  fcWipe
+  fcDropped
+  fcClose
+  fcRecover
+  fcDiscard

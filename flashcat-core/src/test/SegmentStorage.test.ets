@@ -1,8 +1,16 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
-import { Batch, FilePersistenceStrategy, MAX_EVENT_BYTES } from '../main/ets/internal/persistence/FilePersistenceStrategy';
-import { segmentText } from './SegmentFiles';
+import {
+  Batch, FilePersistenceStrategy, MAX_EVENT_BYTES, MAX_PENDING_BYTES, MAX_TOTAL_BYTES
+} from '../main/ets/internal/persistence/FilePersistenceStrategy';
+import storage from 'libflashcat_storage.so';
+import { segmentFiles, segmentText, writeDeadSegment } from './SegmentFiles';
+import { ConfigurationBuilder } from '../main/ets/config/Configuration';
+import { TrackingConsent } from '../main/ets/privacy/TrackingConsent';
+import { FlashcatCore } from '../main/ets/internal/FlashcatCore';
+import { EventWriter, Feature, FeatureScope } from '../main/ets/api/feature/Feature';
+import { FlashcatContext } from '../main/ets/api/context/FlashcatContext';
 
 let dirSeq: number = 0;
 
@@ -35,6 +43,35 @@ function drainMarkers(persistence: FilePersistenceStrategy): string[] {
     persistence.deleteBatch(batch.batchId);
   }
   return markers;
+}
+
+/** A context a FlashcatCore can run on. */
+function coreContext(): common.Context {
+  const ctx: Record<string, Object> = {
+    'filesDir': `/tmp/flashcat-segment-test-${Date.now()}-${dirSeq++}`,
+    'getApplicationContext': (): Record<string, Object> => {
+      return { 'on': (): void => {}, 'off': (): void => {} } as Record<string, Object>;
+    }
+  };
+  return ctx as Object as common.Context;
+}
+
+class RumFeature implements Feature {
+  readonly name: string = 'rum';
+  onInitialize(): void {}
+  onStop(): void {}
+}
+
+/** A dead process's segment whose seal fails: a directory stands where its batch is written first. */
+function deadSegmentThatCannotBeSealed(dir: string, marker: string): void {
+  fs.mkdirSync(dir, true);
+  writeDeadSegment(dir, 'seg-dead.seg', 1000, [event(marker)]);
+  fs.mkdirSync(`${dir}/batch-1000-00000001-7.ndjson.tmp`);
+}
+
+/** Bytes in the batch files of `dir`. */
+function batchBytes(dir: string): number {
+  return batchFiles(dir).reduce((sum: number, n: string) => sum + fs.statSync(`${dir}/${n}`).size, 0);
 }
 
 function batchFiles(dir: string): string[] {
@@ -151,6 +188,89 @@ export default function segmentStorageTests(): void {
         expect(segmentText(pendingDir)).assertEqual('');
         expect(fs.listFileSync(pendingDir).filter((n: string) => n.endsWith('.ndjson')).length).assertEqual(0);
         expect(drainMarkers(persistence).length).assertEqual(0);
+      });
+
+    it('stopReleasesTheStoresAndTheNextInstanceUploadsEverythingInOrder',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // A stopped SDK keeps no segment, spare or lock: what it wrote is in
+        // batches, and an instance started after it (same process or the next
+        // launch) takes it from there.
+        const context: common.Context = coreContext();
+        const core: FlashcatCore = new FlashcatCore(`segment-stop-${dirSeq++}`, context,
+          new ConfigurationBuilder('token', 'prod').build(), TrackingConsent.GRANTED, false);
+        core.initialize();
+        core.registerFeature(new RumFeature());
+        const scope: FeatureScope | null = core.getFeature('rum');
+        for (let i: number = 0; i < 5; i++) {
+          scope?.withWriteContext((_context: FlashcatContext, writer: EventWriter) => {
+            writer.write({ 'type': 'action', 'date': Date.now(), 'marker': `e${i}` }, false);
+          });
+        }
+        core.stop();
+
+        expect(segmentFiles(rumDir(context)).join(',')).assertEqual('');
+        expect(drainMarkers(new FilePersistenceStrategy(context, 'rum')).join(',')).assertEqual('e0,e1,e2,e3,e4');
+      });
+
+    it('wipeAllReleasesTheStoreAndTheNextWriteOpensANewOne',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const context: common.Context = fakeContext();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        persistence.write(event('wiped'));
+        persistence.writePending(event('wiped-pending'));
+        persistence.wipeAll();
+
+        // No segment left, not even the preallocated spare of a store kept open.
+        expect(segmentFiles(rumDir(context)).join(',')).assertEqual('');
+        expect(segmentFiles(`${rumDir(context)}/pending`).join(',')).assertEqual('');
+        expect(persistence.write(event('after'), true)).assertTrue();
+        expect(drainMarkers(persistence).join(',')).assertEqual('after');
+        persistence.close();
+      });
+
+    it('wipesDeleteADeadProcesssSegmentsEvenWhenTheyCannotBeSealed',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // On a full disk a seal fails; discarded events must not survive it
+        // and be uploaded later.
+        const context: common.Context = fakeContext();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        deadSegmentThatCannotBeSealed(rumDir(context), 'dead');
+        deadSegmentThatCannotBeSealed(`${rumDir(context)}/pending`, 'dead-pending');
+        persistence.wipeAll();
+
+        expect(segmentFiles(rumDir(context)).join(',')).assertEqual('');
+        expect(segmentFiles(`${rumDir(context)}/pending`).join(',')).assertEqual('');
+      });
+
+    it('writesKeepTheDiskWithinTheQuotaWhileNothingIsUploaded',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // Uploads backing off or a device offline: no drain runs, the writes
+        // themselves evict the oldest batches. 12 MB written, 4 MB quota.
+        const context: common.Context = fakeContext();
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        for (let i: number = 0; i < 12 * 1024; i++) {
+          persistence.write(event(`e${i}`, 1000));
+          persistence.writePending(event(`p${i}`, 1000));
+        }
+        const segment: number = MAX_EVENT_BYTES;
+        expect(batchBytes(rumDir(context)) <= MAX_TOTAL_BYTES + segment).assertTrue();
+        expect(batchBytes(`${rumDir(context)}/pending`) <= MAX_PENDING_BYTES + segment).assertTrue();
+        expect(batchBytes(rumDir(context)) > MAX_TOTAL_BYTES - 2 * segment).assertTrue(); // the newest are kept
+        persistence.close();
+      });
+
+    it('openRefusesASizeOrAnAgeThatIsNotANumberInRange',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const dir: string = `${rumDir(fakeContext())}/open`;
+        expect(storage.fcOpen(dir, NaN, 1000) === null).assertTrue();
+        expect(storage.fcOpen(dir, 4096, NaN) === null).assertTrue();
+        expect(storage.fcOpen(dir, 4096, Infinity) === null).assertTrue();
+        expect(storage.fcOpen(dir, Infinity, 1000) === null).assertTrue();
+        const store: Object | null = storage.fcOpen(dir, 4096, 1000);
+        expect(store !== null).assertTrue();
+        if (store !== null) {
+          storage.fcClose(store);
+        }
       });
 
     it('anEventLargerThanABatchIsRefused',

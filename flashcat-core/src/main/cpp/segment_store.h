@@ -87,16 +87,25 @@ uint64_t fc_dropped(const fc_store *store);
 
 /*
  * Stops the background thread, unlocks the segments and frees the store. With
- * `seal`, the current segment is sealed first (fc_seal); what is not sealed
- * stays on disk, unlocked, for fc_recover.
+ * `seal`, the current segment is sealed first (fc_seal). Without, nothing is
+ * written: at most a seal already in progress is waited for. What is not
+ * sealed stays on disk, unlocked, for fc_recover.
  */
 void fc_close(fc_store *store, int seal);
 
 /*
- * Seals the segments in `dir` that no process owns (see above). Returns the
- * number of batch files written. Never touches a segment a live process holds.
+ * Seals the segments in `dir` that no process owns (see above), oldest first;
+ * after a seal that fails the newer ones are left for the next call. Returns
+ * the number of batch files written. Never touches a segment a live process
+ * holds, nor one written by another format version.
  */
 int fc_recover(const char *dir);
+
+/*
+ * Deletes the segments in `dir` that no process owns, without reading them:
+ * writes nothing, so it works on a full disk. Returns how many were deleted.
+ */
+int fc_discard_unowned(const char *dir);
 
 #ifdef __cplusplus
 }

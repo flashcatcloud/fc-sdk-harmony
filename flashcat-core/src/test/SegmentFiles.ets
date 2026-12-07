@@ -32,3 +32,41 @@ export function segmentText(dir: string): string {
   }
   return text;
 }
+
+/** The segment files in `dir`. */
+export function segmentFiles(dir: string): string[] {
+  try {
+    return fs.listFileSync(dir).filter((n: string) => n.endsWith('.seg'));
+  } catch (_e) {
+    return [];
+  }
+}
+
+/**
+ * Writes the segment a process that died would leave in `dir` (no lock held),
+ * in the header layout of segment_store.c: it seals into the batch
+ * `batch-<createdMs>-00000001-7.ndjson`. ASCII lines only.
+ */
+export function writeDeadSegment(dir: string, name: string, createdMs: number, lines: string[]): void {
+  const payload: string = lines.map((l: string) => `${l}\n`).join('');
+  const capacity: number = 4096;
+  const bytes: ArrayBuffer = new ArrayBuffer(64 + capacity);
+  const view: DataView = new DataView(bytes);
+  view.setUint32(0, 0x31534346, true); // magic
+  view.setUint32(4, 1, true);          // version
+  view.setUint32(8, capacity, true);
+  view.setUint32(12, payload.length, true);
+  view.setUint32(16, createdMs % 0x100000000, true);
+  view.setUint32(20, Math.floor(createdMs / 0x100000000), true);
+  view.setUint32(24, 1, true);         // seq
+  view.setUint32(28, 7, true);         // rand
+  for (let i: number = 0; i < payload.length; i++) {
+    view.setUint8(64 + i, payload.charCodeAt(i));
+  }
+  const file = fs.openSync(`${dir}/${name}`, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+  try {
+    fs.writeSync(file.fd, bytes);
+  } finally {
+    fs.closeSync(file);
+  }
+}

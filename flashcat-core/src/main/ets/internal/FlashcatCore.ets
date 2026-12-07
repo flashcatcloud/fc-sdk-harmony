@@ -560,9 +560,10 @@ export class FlashcatCore implements SdkCore {
       // Each step on its own: a failing one must not skip the next (onStop
       // releases the feature's own timers and subscriptions).
       try {
-        r.persistence.rollActive(); // what was written becomes uploadable batches
+        // What was written becomes uploadable batches; the native stores are released.
+        r.persistence.close();
       } catch (error) {
-        FlashcatLog.e(`stop: ${r.feature.name} roll failed: ${error instanceof Error ? error.message : 'error'}`);
+        FlashcatLog.e(`stop: ${r.feature.name} close failed: ${error instanceof Error ? error.message : 'error'}`);
       }
       try {
         r.scheduler.stop();

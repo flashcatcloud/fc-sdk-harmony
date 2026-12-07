@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,13 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+/* segment_store.c built with FC_TEST_HOOKS: added to the wall clock it reads. */
+extern int64_t fc_test_wall_clock_shift_ms;
+/* ...and makes every seal take this long. */
+extern volatile int fc_test_seal_delay_ms;
+/* ...and keeps the background thread from sealing. */
+extern volatile int fc_test_hold_seals;
 
 static int failures = 0;
 static int passed = 0;
@@ -143,6 +151,46 @@ static void sleep_ms(long ms) {
 }
 
 static void fill(const char *path);
+
+static long elapsed_ms(const struct timespec *since) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (now.tv_sec - since->tv_sec) * 1000L + (now.tv_nsec - since->tv_nsec) / 1000000L;
+}
+
+#define SLOW_SEAL_MS 200
+
+/*
+ * Writes a segment file as a process that died would leave it (no lock held):
+ * the header layout of segment_store.c, then events e<from>..e<to - 1>.
+ */
+static int dead_segment(const char *dir, const char *name, uint32_t version, uint64_t created_ms, uint32_t seq,
+                        long from, long to) {
+    struct {
+        uint32_t magic, version, capacity, len;
+        uint64_t created_ms;
+        uint32_t seq, rand;
+        uint8_t reserved[32];
+    } h = {0x31534346u, version, 4096, 0, created_ms, seq, 7, {0}};
+    char payload[4096];
+    for (long i = from; i < to; i++) {
+        h.len += (uint32_t)event(payload + h.len, sizeof(payload) - h.len, i, 10);
+        payload[h.len++] = '\n';
+    }
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0600);
+    int ok = fd >= 0 && pwrite(fd, &h, sizeof(h), 0) == (ssize_t)sizeof(h) &&
+             pwrite(fd, payload, h.len, sizeof(h)) == (ssize_t)h.len && ftruncate(fd, sizeof(h) + h.capacity) == 0;
+    close(fd);
+    return ok;
+}
+
+static int exists(const char *dir, const char *name) {
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    return access(path, F_OK) == 0;
+}
 
 /* ---- tests ---- */
 
@@ -447,6 +495,225 @@ static int test_a_failed_seal_keeps_the_write_order(const char *small_fs) {
     return 0;
 }
 
+/*
+ * Segments left by dead processes are sealed oldest first, whatever order the
+ * directory lists them in, and none after one that cannot be sealed: a newer
+ * batch must never be there before an older one.
+ */
+static int test_recovery_seals_the_oldest_first_and_stops_at_a_failure(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    mkdir(dir, 0700);
+    /* Names sort, and are created, newest first. */
+    const char *names[] = {"seg-a.seg", "seg-b.seg", "seg-c.seg", "seg-d.seg", "seg-e.seg"};
+    for (int i = 0; i < 5; i++) {
+        long first = (4 - i) * 10;
+        CHECK(dead_segment(dir, names[i], 1, 1000 + (uint64_t)(4 - i), 1, first, first + 10), "segment %d", i);
+    }
+    /* The oldest one cannot be sealed: a directory stands where its batch goes. */
+    char blocker[1024];
+    snprintf(blocker, sizeof(blocker), "%s/batch-1000-00000001-7.ndjson.tmp", dir);
+    CHECK(mkdir(blocker, 0700) == 0, "blocker");
+    CHECK(fc_recover(dir) == 0, "a newer segment was sealed before the oldest");
+    CHECK(count(dir, ".seg") == 5 && count(dir, ".ndjson") == 0, "segments=%d batches=%d", count(dir, ".seg"),
+          count(dir, ".ndjson"));
+    rmdir(blocker);
+    CHECK(fc_recover(dir) == 5, "every segment sealed once the oldest can be");
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 50 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
+static int test_recovery_leaves_a_segment_of_another_version(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    mkdir(dir, 0700);
+    CHECK(dead_segment(dir, "seg-v2.seg", 2, 1000, 1, 0, 10), "segment");
+    CHECK(fc_recover(dir) == 0, "sealed a segment of another format version");
+    CHECK(exists(dir, "seg-v2.seg") && count(dir, ".ndjson") == 0, "segment changed");
+    return 0;
+}
+
+/*
+ * A segment's age and the delay after a failed preallocation are measured on
+ * a clock the user cannot set: moving the wall clock forward must not age a
+ * segment, and moving it back must not hold writes back.
+ */
+static int test_a_wall_clock_change_does_not_age_a_segment(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    fc_store *store = fc_open(dir, 65536, 60000);
+    CHECK(append_events(store, 0, 5, 10), "append");
+    fc_test_wall_clock_shift_ms = 2 * 3600 * 1000;
+    int forward = fc_seal(store, 1) == 0 && count(dir, ".ndjson") == 0;
+    fc_test_wall_clock_shift_ms = -2 * 3600 * 1000;
+    int back = append_events(store, 5, 10, 10) && fc_seal(store, 1) == 0 && count(dir, ".ndjson") == 0;
+    fc_test_wall_clock_shift_ms = 0;
+    CHECK(forward, "the wall clock moved forward and sealed a fresh segment");
+    CHECK(back, "the wall clock moved back and sealed a fresh segment");
+    CHECK(fc_seal(store, 0) == 0, "seal");
+    int ordered;
+    CHECK(drain(dir, &ordered) == 10 && ordered && count(dir, ".ndjson") == 1, "one batch of 10");
+    fc_close(store, 1);
+    return 0;
+}
+
+static int test_a_wall_clock_set_back_does_not_hold_writes_after_a_full_disk(const char *small_fs) {
+    if (small_fs == NULL) {
+        printf("  skip a_wall_clock_set_back_does_not_hold_writes_after_a_full_disk (no small file system given)\n");
+        return 2;
+    }
+    char dir[512];
+    new_dir(dir, sizeof(dir), small_fs);
+    mkdir(dir, 0700);
+    char filler[1024];
+    snprintf(filler, sizeof(filler), "%s/filler", dir);
+    pid_t pid = fork();
+    if (pid == 0) {
+        fill(filler);
+        fc_store *store = fc_open(dir, 1 << 20, 60000);
+        if (fc_append(store, "e0-", 3) != FC_NO_SPACE) {
+            _exit(5);
+        }
+        fc_test_wall_clock_shift_ms = -3600 * 1000;
+        unlink(filler);
+        sleep_ms(1100);
+        if (fc_append(store, "e0-", 3) != FC_OK) {
+            _exit(6);
+        }
+        fc_close(store, 1);
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    unlink(filler);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "exit %d signal %d", WEXITSTATUS(status),
+          WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    int ordered;
+    CHECK(drain(dir, &ordered) == 1 && ordered, "the event written once space was back");
+    return 0;
+}
+
+/*
+ * Discarding (consent revoked, data cleared) must not depend on sealing:
+ * on a full disk a seal fails, and the segment would be uploaded later.
+ * A live writer's segments are not touched.
+ */
+static int test_discard_deletes_dead_segments_on_a_full_disk(const char *small_fs) {
+    if (small_fs == NULL) {
+        printf("  skip discard_deletes_dead_segments_on_a_full_disk (no small file system given)\n");
+        return 2;
+    }
+    char dir[512];
+    new_dir(dir, sizeof(dir), small_fs);
+    mkdir(dir, 0700);
+    char filler[1024];
+    snprintf(filler, sizeof(filler), "%s-filler", dir);
+    CHECK(dead_segment(dir, "seg-dead1.seg", 1, 1000, 1, 0, 10), "segment");
+    CHECK(dead_segment(dir, "seg-dead2.seg", 1, 2000, 1, 10, 20), "segment");
+    fc_store *store = fc_open(dir, 8192, 60000);
+    CHECK(append_events(store, 0, 10, 10), "append");
+    sleep_ms(50); /* the spare is preallocated */
+    fill(filler);
+    int discarded = fc_discard_unowned(dir);
+    int dead_left = exists(dir, "seg-dead1.seg") + exists(dir, "seg-dead2.seg");
+    int live_left = count(dir, ".seg");
+    unlink(filler);
+    CHECK(discarded == 2 && dead_left == 0, "discarded=%d, %d dead segments left", discarded, dead_left);
+    CHECK(live_left == 2, "the live writer's segment and spare: %d segments", live_left);
+    CHECK(fc_seal(store, 0) == 0, "seal");
+    int ordered;
+    CHECK(drain(dir, &ordered) == 10 && ordered, "the live writer's events are intact");
+    fc_close(store, 1);
+    return 0;
+}
+
+static int test_a_size_that_would_overflow_is_too_large(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    fc_store *store = fc_open(dir, 1024, 60000);
+    CHECK(fc_append(store, "e0-", 3) == FC_OK, "append");
+    fc_result r = FC_OK;
+    CHECK(fc_reserve(store, (size_t)-1, &r) == NULL && r == FC_TOO_LARGE, "n + 1 wrapped around");
+    CHECK(fc_reserve(store, (size_t)-2, &r) == NULL && r == FC_TOO_LARGE, "len + n + 1 wrapped around");
+    fc_close(store, 1);
+    return 0;
+}
+
+/*
+ * Appends events with seals slowed down until the `segments`th segment is begun;
+ * returns the longest single append in *longest_ms.
+ */
+static int fill_with_slow_seals(fc_store *store, int segments, long *longest_ms) {
+    char buf[4096];
+    *longest_ms = 0;
+    fc_test_seal_delay_ms = SLOW_SEAL_MS;
+    /* A 4 KB segment holds 13 of these events (304 or 305 bytes with the newline). */
+    for (long i = 0; i < 13L * (segments - 1) + 1; i++) {
+        size_t n = event(buf, sizeof(buf), i, 300);
+        struct timespec start;
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        if (fc_append(store, buf, n) != FC_OK) {
+            fc_test_seal_delay_ms = 0;
+            return 0;
+        }
+        long took = elapsed_ms(&start);
+        *longest_ms = took > *longest_ms ? took : *longest_ms;
+    }
+    return 1;
+}
+
+/*
+ * The background thread prepares a writer's next segment between two seals,
+ * not after the whole queue: on a slow disk, a writer waits for one seal at
+ * most.
+ */
+static int test_a_writer_waits_for_one_seal_at_most(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    fc_store *store = fc_open(dir, 4096, 60000);
+    long longest = 0;
+    int ok = fill_with_slow_seals(store, 6, &longest);
+    fc_test_seal_delay_ms = 0;
+    CHECK(ok, "append");
+    CHECK(longest < SLOW_SEAL_MS * 3 / 2, "an append waited %ld ms, a seal takes %d", longest, SLOW_SEAL_MS);
+    CHECK(fc_seal(store, 0) == 0, "seal");
+    int ordered;
+    CHECK(drain(dir, &ordered) == 13 * 5 + 1 && ordered, "every event, in order");
+    fc_close(store, 1);
+    return 0;
+}
+
+/*
+ * Closing without a seal (a handle collected by the garbage collector) writes
+ * nothing: it does not wait for the queued segments to be sealed, and leaves
+ * them for fc_recover, which seals them in order.
+ */
+static int test_closing_without_a_seal_does_not_seal_the_queue(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    fc_store *store = fc_open(dir, 4096, 60000);
+    fc_test_hold_seals = 1;
+    int ok = append_events(store, 0, 13 * 4 + 1, 300); /* four segments queued, a fifth begun */
+    fc_test_seal_delay_ms = SLOW_SEAL_MS;
+    fc_test_hold_seals = 0;
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    fc_close(store, 0);
+    long took = elapsed_ms(&start);
+    fc_test_seal_delay_ms = 0;
+    CHECK(ok, "append");
+    CHECK(took < SLOW_SEAL_MS, "close took %ld ms, a seal takes %d", took, SLOW_SEAL_MS);
+    CHECK(count(dir, ".seg") == 5 && count(dir, ".ndjson") == 0, "segments=%d batches=%d", count(dir, ".seg"),
+          count(dir, ".ndjson"));
+    CHECK(fc_recover(dir) == 5, "the queued segments and the current one are recovered");
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 13 * 4 + 1 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
 #define RUN(test, ...)                                 \
     do {                                               \
         int r_ = test(__VA_ARGS__);                     \
@@ -479,6 +746,14 @@ int main(int argc, char **argv) {
     RUN(test_recovery_is_idempotent_and_drops_garbage);
     RUN(test_a_full_disk_drops_events_without_crashing, argc > 2 ? argv[2] : NULL);
     RUN(test_a_failed_seal_keeps_the_write_order, argc > 2 ? argv[2] : NULL);
+    RUN(test_recovery_seals_the_oldest_first_and_stops_at_a_failure);
+    RUN(test_recovery_leaves_a_segment_of_another_version);
+    RUN(test_a_wall_clock_change_does_not_age_a_segment);
+    RUN(test_a_wall_clock_set_back_does_not_hold_writes_after_a_full_disk, argc > 2 ? argv[2] : NULL);
+    RUN(test_discard_deletes_dead_segments_on_a_full_disk, argc > 2 ? argv[2] : NULL);
+    RUN(test_a_size_that_would_overflow_is_too_large);
+    RUN(test_a_writer_waits_for_one_seal_at_most);
+    RUN(test_closing_without_a_seal_does_not_seal_the_queue);
     printf("%d passed, %d failed (native)\n", passed, failures);
     return failures == 0 ? 0 : 1;
 }

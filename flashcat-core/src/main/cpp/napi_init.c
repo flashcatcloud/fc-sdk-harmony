@@ -63,7 +63,7 @@ static int read_dir(napi_env env, napi_value value, char *dir) {
 /*
  * A handle that is collected without close() still releases its store, but
  * without sealing (no file is written on the collector's thread): its segments
- * are unlocked and left for recover().
+ * are unlocked and left for fcRecover().
  */
 static void finalize_handle(napi_env env, void *data, void *hint) {
     (void)env;
@@ -75,7 +75,7 @@ static void finalize_handle(napi_env env, void *data, void *hint) {
     free(handle);
 }
 
-/* open(dir, capacity, maxAgeMs): a handle, or null. */
+/* fcOpen(dir, capacity, maxAgeMs): a handle, or null. */
 static napi_value js_open(napi_env env, napi_callback_info info) {
     napi_value argv[3];
     char dir[FC_DIR_MAX];
@@ -85,8 +85,9 @@ static napi_value js_open(napi_env env, napi_callback_info info) {
     napi_get_null(env, &result);
     if (!args(env, info, 3, argv) || !read_dir(env, argv[0], dir) ||
         napi_get_value_double(env, argv[1], &capacity) != napi_ok ||
-        napi_get_value_double(env, argv[2], &max_age_ms) != napi_ok || capacity < 2 || capacity > 0x7fffffff ||
-        max_age_ms < 0) {
+        napi_get_value_double(env, argv[2], &max_age_ms) != napi_ok ||
+        /* Written so that NaN fails too: every comparison with it is false. */
+        !(capacity >= 2 && capacity <= 0x7fffffff) || !(max_age_ms >= 0 && max_age_ms <= 9007199254740991.0)) {
         return result;
     }
     fc_handle *handle = malloc(sizeof(fc_handle));
@@ -106,7 +107,7 @@ static napi_value js_open(napi_env env, napi_callback_info info) {
     return result;
 }
 
-/* append(handle, line): copies the line's UTF-8 bytes and a '\n' into the store. An fc_result. */
+/* fcAppend(handle, line): copies the line's UTF-8 bytes and a '\n' into the store. An fc_result. */
 static napi_value js_append(napi_env env, napi_callback_info info) {
     napi_value argv[2];
     if (!args(env, info, 2, argv)) {
@@ -129,7 +130,7 @@ static napi_value js_append(napi_env env, napi_callback_info info) {
     return number(env, FC_OK);
 }
 
-/* seal(handle, expiredOnly): false when a batch file could not be written. */
+/* fcSeal(handle, expiredOnly): false when a batch file could not be written. */
 static napi_value js_seal(napi_env env, napi_callback_info info) {
     napi_value argv[2];
     bool expired_only = false;
@@ -158,8 +159,8 @@ static napi_value js_dropped(napi_env env, napi_callback_info info) {
 }
 
 /*
- * close(handle): seals the current segment, then releases the store and its
- * locks, so that recover() can seal what could not be sealed. The handle is
+ * fcClose(handle): seals the current segment, then releases the store and its
+ * locks, so that fcRecover() can seal what could not be sealed. The handle is
  * inert afterwards.
  */
 static napi_value js_close(napi_env env, napi_callback_info info) {
@@ -172,7 +173,7 @@ static napi_value js_close(napi_env env, napi_callback_info info) {
     return undefined(env);
 }
 
-/* recover(dir): the number of batch files written from segments no process owns. */
+/* fcRecover(dir): the number of batch files written from segments no process owns. */
 static napi_value js_recover(napi_env env, napi_callback_info info) {
     napi_value argv[1];
     char dir[FC_DIR_MAX];
@@ -182,15 +183,31 @@ static napi_value js_recover(napi_env env, napi_callback_info info) {
     return number(env, fc_recover(dir));
 }
 
+/* fcDiscard(dir): deletes the segments in dir that no process owns, unread. How many were deleted. */
+static napi_value js_discard(napi_env env, napi_callback_info info) {
+    napi_value argv[1];
+    char dir[FC_DIR_MAX];
+    if (!args(env, info, 1, argv) || !read_dir(env, argv[0], dir)) {
+        return number(env, 0);
+    }
+    return number(env, fc_discard_unowned(dir));
+}
+
+/*
+ * The names carry a prefix of their own: an app that obfuscates property names
+ * compiles the SDK's ArkTS too, and must keep these (obfuscation-rules.txt is
+ * passed on to it) without exempting common names of its own.
+ */
 static napi_value init(napi_env env, napi_value exports) {
     napi_property_descriptor props[] = {
-        {"open", NULL, js_open, NULL, NULL, NULL, napi_default, NULL},
-        {"append", NULL, js_append, NULL, NULL, NULL, napi_default, NULL},
-        {"seal", NULL, js_seal, NULL, NULL, NULL, napi_default, NULL},
-        {"wipe", NULL, js_wipe, NULL, NULL, NULL, napi_default, NULL},
-        {"dropped", NULL, js_dropped, NULL, NULL, NULL, napi_default, NULL},
-        {"close", NULL, js_close, NULL, NULL, NULL, napi_default, NULL},
-        {"recover", NULL, js_recover, NULL, NULL, NULL, napi_default, NULL},
+        {"fcOpen", NULL, js_open, NULL, NULL, NULL, napi_default, NULL},
+        {"fcAppend", NULL, js_append, NULL, NULL, NULL, napi_default, NULL},
+        {"fcSeal", NULL, js_seal, NULL, NULL, NULL, napi_default, NULL},
+        {"fcWipe", NULL, js_wipe, NULL, NULL, NULL, napi_default, NULL},
+        {"fcDropped", NULL, js_dropped, NULL, NULL, NULL, napi_default, NULL},
+        {"fcClose", NULL, js_close, NULL, NULL, NULL, napi_default, NULL},
+        {"fcRecover", NULL, js_recover, NULL, NULL, NULL, napi_default, NULL},
+        {"fcDiscard", NULL, js_discard, NULL, NULL, NULL, napi_default, NULL},
     };
     napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
     return exports;

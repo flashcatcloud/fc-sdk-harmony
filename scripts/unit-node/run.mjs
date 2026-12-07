@@ -145,7 +145,8 @@ function mountSmallFileSystem() {
 let nativeFailed = false;
 if (filter === '' || filter === 'native') {
   const testBinary = path.join(outRoot, 'segment_store_test');
-  compile([nativeTestSource, path.join(cppDir, 'segment_store.c'), '-o', testBinary]);
+  // FC_TEST_HOOKS: lets the tests move the wall clock segment_store.c reads.
+  compile(['-DFC_TEST_HOOKS', nativeTestSource, path.join(cppDir, 'segment_store.c'), '-o', testBinary]);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'flashcat-native-'));
   const small = mountSmallFileSystem();
   try {
