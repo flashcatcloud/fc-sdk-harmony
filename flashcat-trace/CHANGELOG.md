@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - `stopTracedResource` takes an optional `timing`: the `performanceTiming` of an
   `@ohos.net.http` response. The resource then carries the same phases as one
