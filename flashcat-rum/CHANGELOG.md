@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - Less main-thread work per RUM call: the parts of an event that only change
   with the context (`application`, `os`, `device`, `connectivity`, `usr`) are
