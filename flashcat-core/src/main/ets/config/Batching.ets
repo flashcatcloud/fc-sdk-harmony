@@ -29,11 +29,6 @@ export enum UploadFrequency {
  * Larger windows pack more events into each request and compress better, so the
  * same events cost fewer bytes on the wire. The cost is latency: an event can
  * wait this long before it is eligible to ship.
- *
- * Cross-process note: a batch created by another process may only be claimed
- * once it is older than the LARGEST window here (plus slack), so the deferred
- * upload process stays safe even when the two processes were built with
- * different Configurations. See `FilePersistenceStrategy`.
  */
 export enum BatchSize {
   /** Prefer small batches. */

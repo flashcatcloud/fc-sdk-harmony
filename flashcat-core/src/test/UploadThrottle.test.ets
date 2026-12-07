@@ -1,6 +1,5 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { common } from '@kit.AbilityKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
 import { Configuration, ConfigurationBuilder } from '../main/ets/config/Configuration';
 import { BatchProcessingLevel, BatchSize, UploadFrequency } from '../main/ets/config/Batching';
 import { Batch, FilePersistenceStrategy, UploadPersistence } from '../main/ets/internal/persistence/FilePersistenceStrategy';
@@ -162,37 +161,30 @@ export default function uploadThrottleTests(): void {
   describe('UploadThrottleBatchWindow', (): void => {
     it('shortWindowMakesWrittenEventDrainableWithoutForceRoll',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-        // 1 ms window → once any real time has passed the active batch is past
-        // its roll age, so the event drains without a forceRoll once the
-        // buffered line is on disk (within the 250 ms flush delay).
+        // 1 ms window → once any real time has passed the active segment is past
+        // its roll age, so the drain seals it and the event drains without a forceRoll.
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(fakeContext(), 'rum', 1);
         persistence.write('{"type":"view","date":1}', false);
-        await delay(300);
+        await delay(5);
 
         expect(persistence.readNextBatch() !== null).assertTrue();
       });
 
-    it('foreignBatchIsNotClaimedOnThisProcessesShorterWindow',
+    it('aBatchSealedByAnotherProcessIsClaimedAtOnce',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-        // Two processes, two independently built Configurations — nothing makes
-        // them agree. This reader stands in for a deferred-upload process on a
-        // short window; the batch on disk was written by a main process on a long
-        // one, which may still be appending to it. Claiming it renames the file
-        // out from under the writer and loses acknowledged events.
+        // Two processes, two independently built Configurations. A sealed batch
+        // is complete — no process appends to it — so a reader on any window
+        // may claim it as soon as it exists; the segment its writer is still
+        // filling is not a batch, and stays invisible to every reader.
         const ctx: common.Context = fakeContext();
-        const reader: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum', 1);
-
-        // 10 s old: far past this reader's own 1 ms + slack threshold, but well
-        // inside the longest window a writer could have been configured with.
-        const createdMs: number = Date.now() - 10000;
-        const dir: string = `${(ctx as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
-        const file = fs.openSync(`${dir}/batch-${createdMs}-1-1.ndjson`,
-          fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
-        fs.writeSync(file.fd, '{"type":"view","date":1}\n');
-        fs.closeSync(file);
-
+        const writer: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum', BatchSize.LARGE);
+        const reader: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum', BatchSize.SMALL);
+        writer.write('{"type":"view","date":1}', false);
         expect(reader.readNextBatch()).assertNull();
+
+        writer.rollActive();
+        expect(reader.readNextBatch() !== null).assertTrue();
       });
 
     it('defaultWindowKeepsActiveBatchOpen',

@@ -1,6 +1,14 @@
 {
   apiType: "stageMode",
-  buildOption: {},
+  buildOption: {
+    // libflashcat_storage.so, packed into the HAR for both ABIs: arm64 devices
+    // and the x86_64 emulator. OHOS_STL=none: pure C, no C++ runtime to ship.
+    externalNativeOptions: {
+      path: "./src/main/cpp/CMakeLists.txt",
+      arguments: "-DOHOS_STL=none",
+      abiFilters: ["arm64-v8a", "x86_64"]
+    }
+  },
   buildOptionSet: [
     {
       name: "release",

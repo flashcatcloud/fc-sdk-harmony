@@ -2,36 +2,30 @@
 
 ## Unreleased
 
-- Storage counts an event's UTF-8 bytes with the runtime's native
-  `buffer.byteLength` instead of a per-character loop in ArkTS, the largest
-  single main-thread cost of writing an event. The counts are unchanged,
-  including a lone surrogate (3 bytes, the replacement character).
-- Events are buffered in memory and appended to their batch file together,
-  with the asynchronous file API, normally within 250 ms of being written or
-  as soon as 64 KB are waiting. A write no longer opens, writes and closes the file on
-  the main thread. Backgrounding, `stop`, a consent change, a crash record and
-  a force-flushed event (errors) write the buffer synchronously. They do not
-  wait for an asynchronous append already started, so a process that dies
-  right after one of them can still lose that append's events (usually up
-  to 64 KB, more when appends fall behind). A native crash, a freeze or a
-  process killed outright in the foreground loses what is not on disk yet:
-  normally the last 250 ms of events; when appends fall behind, as in a long
-  burst, the buffer can hold more, up to 512 KB, past which writes flush
-  synchronously. Revoking consent discards the buffer.
-- A process still uploads its batches in the order their events were
-  written: a batch waits while one written before it has events not yet on
-  disk. The intake keeps the view update that arrives last, so a batch
+- Events are stored in memory-mapped files by a native library that ships in
+  the package (`libflashcat_storage.so`, arm64-v8a and x86_64); apps configure
+  nothing. Recording an event copies it into the mapping: no file is opened,
+  written or closed per event, and no timer runs on the main thread. A stored
+  event survives the process: the app being killed in the foreground or the
+  background, a native crash or a freeze loses nothing stored before it (a
+  power loss or a kernel crash still can). Events left behind by a process
+  that died are uploaded by the next launch or by the upload extension, before
+  anything written after them. A crash record no longer waits for the events
+  before it to be written out.
+- Each batch is a 512 KB file reserved on disk in advance by a background
+  thread, so starting a new batch does not stall the main thread. Each feature
+  keeps up to two of them (about 1 MB) besides its 4 MB quota. On a full disk
+  new events are dropped, instead of risking a crash, until space is free
+  again (the drops are reported in the verbose log).
+- Batches are uploaded in the order their events were written, by every
+  process: the intake keeps the view update that arrives last, so a batch
   overtaken by a later one would overwrite the newer view state.
-- Events collected while consent was pending upload before the events written
-  after the grant. The batch that was active when consent became pending
-  used to take the later events too and upload them first.
-- A synchronous write is retried only when the file could not be opened. A
-  write that failed part-way is no longer repeated (it duplicated the events
-  already written), and a failure to close the file after a complete write no
-  longer counts as a failed write.
-- The active batch rolls 250 ms before its window ends, so it is complete on
-  disk before another process may claim it, and the disk quota is enforced
-  at every append.
+- Events collected while consent was pending upload after the events written
+  before consent became pending and before the events written after the
+  grant. They are stored like any other event, so they survive the process
+  too; past 4 MB the oldest of them go.
+- The upload extension uploads a finished batch right away. It used to leave
+  a batch another process created alone for the longest batch window (35 s).
 - The network context follows a network coming back after a loss right away:
   events stop reporting `not_connected` as soon as the system says a network
   is available, instead of at its next capability change.
