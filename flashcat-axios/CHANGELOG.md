@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - A request made through a tracked axios instance reports its phases (DNS,
   connect, TLS, first byte, download, redirect) on the RUM resource, from the
