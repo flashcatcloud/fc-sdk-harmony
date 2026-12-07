@@ -3,7 +3,7 @@
  * Internal to @flashcatcloud/core.
  */
 
-/** Opens a segment store on dir; null when its background thread cannot be started. Release it with close. */
+/** Opens a segment store on dir; null on bad arguments (a capacity, age or dir out of range) or when its background thread cannot be started. Release it with close. */
 export const fcOpen: (dir: string, capacityBytes: number, maxAgeMs: number) => Object | null;
 /** Appends the event's UTF-8 bytes and a newline: 0 ok, 1 too large, 2 no disk space (dropped), 3 invalid. */
 export const fcAppend: (store: Object, line: string) => number;

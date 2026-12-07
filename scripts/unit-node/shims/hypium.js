@@ -2,14 +2,25 @@
 // async execution, per-test error capture.
 const queue = [];
 const stack = [];
+// afterAll hooks of the describe blocks being collected, innermost last.
+const afterAllStack = [];
 
 function describe(name, fn) {
   stack.push(name);
+  afterAllStack.push([]);
   try {
     fn();
   } finally {
+    // Runs once the block's tests are done, as hypium's afterAll does.
+    for (const hook of afterAllStack.pop()) {
+      queue.push({ name: [...stack, 'afterAll'].join(' > '), fn: hook, hook: true });
+    }
     stack.pop();
   }
+}
+
+function afterAll(fn) {
+  afterAllStack[afterAllStack.length - 1].push(fn);
 }
 
 function it(name, _flags, fn) {
@@ -55,7 +66,7 @@ async function __run() {
   for (const test of queue) {
     try {
       await test.fn();
-      passed += 1;
+      passed += test.hook ? 0 : 1;
     } catch (e) {
       failed += 1;
       console.error(`FAIL ${test.name}\n  ${e && e.message ? e.message : e}`);
@@ -68,4 +79,4 @@ const TestType = { FUNCTION: 1 };
 const Size = { SMALLTEST: 1 };
 const Level = { LEVEL0: 1 };
 
-module.exports = { describe, it, expect, TestType, Size, Level, __run };
+module.exports = { describe, it, afterAll, expect, TestType, Size, Level, __run };

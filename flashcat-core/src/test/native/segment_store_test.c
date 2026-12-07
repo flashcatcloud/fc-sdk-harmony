@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -28,6 +29,10 @@ extern int64_t fc_test_wall_clock_shift_ms;
 extern volatile int fc_test_seal_delay_ms;
 /* ...and keeps the background thread from sealing. */
 extern volatile int fc_test_hold_seals;
+/* ...and stops the wall clock at this time when not 0. */
+extern volatile uint64_t fc_test_wall_clock_fixed_ms;
+/* ...and makes every write of a batch file write nothing. */
+extern volatile int fc_test_write_returns_zero;
 
 static int failures = 0;
 static int passed = 0;
@@ -714,6 +719,238 @@ static int test_closing_without_a_seal_does_not_seal_the_queue(void) {
     return 0;
 }
 
+/*
+ * Batch names come from one sequence for the whole process: a store opened
+ * right after another one closed, in the same millisecond, still names its
+ * batches after the other's.
+ */
+static int test_batches_of_stores_opened_one_after_another_keep_the_write_order(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    fc_test_wall_clock_fixed_ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+    int ok = 1;
+    for (long run = 0; run < 20 && ok; run++) {
+        fc_store *store = fc_open(dir, 4096, 60000);
+        ok = store != NULL && append_events(store, run * 3, run * 3 + 3, 10);
+        if (store != NULL) {
+            fc_close(store, 1);
+        }
+    }
+    fc_test_wall_clock_fixed_ms = 0;
+    CHECK(ok, "append");
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 60 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
+/*
+ * On a full disk the segment being written is filled rather than rolled for
+ * its age: rolling it would leave the next event without a segment, while
+ * the one it leaves is nearly empty.
+ */
+static int test_a_full_disk_fills_the_segment_instead_of_rolling_it_by_age(const char *small_fs) {
+    if (small_fs == NULL) {
+        printf("  skip a_full_disk_fills_the_segment_instead_of_rolling_it_by_age (no small file system given)\n");
+        return 2;
+    }
+    char dir[512];
+    new_dir(dir, sizeof(dir), small_fs);
+    mkdir(dir, 0700);
+    char filler[1024];
+    snprintf(filler, sizeof(filler), "%s/filler", dir);
+    pid_t pid = fork();
+    if (pid == 0) {
+        fc_store *store = fc_open(dir, 512 * 1024, 5);
+        if (fc_append(store, "e0-", 3) != FC_OK) {
+            _exit(5);
+        }
+        sleep_ms(50); /* the spare is preallocated */
+        fill(filler);
+        char buf[4096];
+        long ok = 1;
+        for (long i = 1; i <= 300; i++) {
+            size_t n = event(buf, sizeof(buf), i, 1000);
+            ok += fc_append(store, buf, n) == FC_OK;
+            sleep_ms(1);
+        }
+        if (ok != 301) {
+            fprintf(stderr, "    stored %ld of 301 events, %llu dropped\n", ok,
+                    (unsigned long long)fc_dropped(store));
+            _exit(6);
+        }
+        unlink(filler);
+        if (fc_seal(store, 0) != 0) {
+            _exit(7);
+        }
+        fc_close(store, 1);
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    unlink(filler);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "exit %d signal %d", WEXITSTATUS(status),
+          WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 301 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
+/*
+ * Dead segments whose names sort newest first, created_ms 1000 + (count - 1 - i)
+ * for the i-th name: segment i holds events e<10 * (count - 1 - i)>... .
+ */
+static int dead_segments_newest_first(const char *dir, int n) {
+    mkdir(dir, 0700);
+    for (int i = 0; i < n; i++) {
+        char name[64];
+        snprintf(name, sizeof(name), "seg-%02d.seg", i);
+        long first = (long)(n - 1 - i) * 10;
+        if (!dead_segment(dir, name, 1, 1000 + (uint64_t)(n - 1 - i), 1, first, first + 10)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * Recovery holds one segment open at a time: with few file descriptors left
+ * it still seals every segment, oldest first, instead of the ones it could
+ * open.
+ */
+static int test_recovery_needs_few_file_descriptors(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    CHECK(dead_segments_newest_first(dir, 20), "segments");
+    pid_t pid = fork();
+    if (pid == 0) {
+        for (int fd = 3; fd < 1024; fd++) {
+            close(fd);
+        }
+        struct rlimit limit;
+        getrlimit(RLIMIT_NOFILE, &limit);
+        limit.rlim_cur = 3 + 4;
+        if (setrlimit(RLIMIT_NOFILE, &limit) != 0) {
+            _exit(5);
+        }
+        int recovered = fc_recover(dir);
+        if (recovered != 20) {
+            fprintf(stderr, "    recovered %d of 20\n", recovered);
+            _exit(6);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "exit %d", WEXITSTATUS(status));
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 200 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
+/*
+ * A segment that cannot be opened stops the recovery: a newer one sealed
+ * before it would upload first. Its age cannot be read either, so nothing is
+ * sealed until it can be opened.
+ */
+static int test_recovery_stops_at_a_segment_it_cannot_open(void) {
+    if (geteuid() == 0) {
+        printf("  skip recovery_stops_at_a_segment_it_cannot_open (root opens any file)\n");
+        return 2;
+    }
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    CHECK(dead_segments_newest_first(dir, 3), "segments");
+    char middle[1024];
+    snprintf(middle, sizeof(middle), "%s/seg-01.seg", dir);
+    CHECK(chmod(middle, 0) == 0, "chmod");
+    int first = fc_recover(dir);
+    int segments = count(dir, ".seg");
+    chmod(middle, 0600);
+    CHECK(first == 0 && segments == 3, "recovered %d, %d segments left", first, segments);
+    CHECK(fc_recover(dir) == 3, "every segment once it can be opened");
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 30 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
+/*
+ * Two processes recovering one directory at once (the app and the upload
+ * extension): the second waits for the first, so the batches appear oldest
+ * first. Here the second one's seals are fast and the first one's slow: were
+ * they to run side by side, the second would seal a newer segment first.
+ */
+static int test_two_recoveries_run_one_after_the_other(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    CHECK(dead_segments_newest_first(dir, 3), "segments");
+    const char *batches[] = {"batch-1000-00000001-7.ndjson", "batch-1001-00000001-7.ndjson",
+                             "batch-1002-00000001-7.ndjson"};
+    pid_t slow = fork();
+    if (slow == 0) {
+        fc_test_seal_delay_ms = 150;
+        _exit(fc_recover(dir) >= 0 ? 0 : 1);
+    }
+    sleep_ms(50);
+    pid_t fast = fork();
+    if (fast == 0) {
+        fc_test_seal_delay_ms = 10;
+        _exit(fc_recover(dir) >= 0 ? 0 : 1);
+    }
+    int out_of_order = 0;
+    int running = 2;
+    while (running > 0) {
+        for (int k = 1; k < 3; k++) {
+            for (int j = 0; j < k; j++) {
+                out_of_order |= exists(dir, batches[k]) && !exists(dir, batches[j]);
+            }
+        }
+        while (running > 0 && waitpid(-1, NULL, WNOHANG) > 0) {
+            running--;
+        }
+        sleep_ms(2);
+    }
+    CHECK(!out_of_order, "a newer batch was there before an older one");
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 30 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
+/* A batch file whose write makes no progress fails the seal instead of looping forever. */
+static int test_a_write_that_makes_no_progress_fails_the_seal(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(5);
+        fc_store *store = fc_open(dir, 4096, 60000);
+        if (!append_events(store, 0, 5, 10)) {
+            _exit(5);
+        }
+        fc_test_write_returns_zero = 1;
+        int failed = fc_seal(store, 0) != 0;
+        fc_test_write_returns_zero = 0;
+        if (!failed || fc_seal(store, 0) != 0) {
+            _exit(6);
+        }
+        fc_close(store, 1);
+        _exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0, "exit %d signal %d", WEXITSTATUS(status),
+          WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    int ordered;
+    CHECK(drain(dir, &ordered) == 5 && ordered && count(dir, ".tmp") == 0, "every event once, in order");
+    return 0;
+}
+
 #define RUN(test, ...)                                 \
     do {                                               \
         int r_ = test(__VA_ARGS__);                     \
@@ -754,6 +991,12 @@ int main(int argc, char **argv) {
     RUN(test_a_size_that_would_overflow_is_too_large);
     RUN(test_a_writer_waits_for_one_seal_at_most);
     RUN(test_closing_without_a_seal_does_not_seal_the_queue);
+    RUN(test_batches_of_stores_opened_one_after_another_keep_the_write_order);
+    RUN(test_a_full_disk_fills_the_segment_instead_of_rolling_it_by_age, argc > 2 ? argv[2] : NULL);
+    RUN(test_recovery_needs_few_file_descriptors);
+    RUN(test_recovery_stops_at_a_segment_it_cannot_open);
+    RUN(test_two_recoveries_run_one_after_the_other);
+    RUN(test_a_write_that_makes_no_progress_fails_the_seal);
     printf("%d passed, %d failed (native)\n", passed, failures);
     return failures == 0 ? 0 : 1;
 }

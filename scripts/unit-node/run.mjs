@@ -118,6 +118,13 @@ compile(['-shared', '-fPIC', '-DFC_NODE_ADDON', `-I${nodeInclude}`,
   ...(process.platform === 'darwin' ? ['-undefined', 'dynamic_lookup'] : []),
   path.join(cppDir, 'segment_store.c'), path.join(cppDir, 'napi_init.c'), '-o', addonPath]);
 
+/** Removes the (empty) mount point once unmounted; left as it is while still mounted. */
+function removeMountPoint(dir) {
+  try {
+    fs.rmdirSync(dir);
+  } catch (_e) { /* still mounted, or already gone */ }
+}
+
 /**
  * A directory on a small file system of its own, for the full-disk test, or
  * null when none can be mounted here (that test is then skipped).
@@ -129,13 +136,20 @@ function mountSmallFileSystem() {
     const image = `${dir}.dmg`;
     if (run('hdiutil', ['create', '-size', '8m', '-fs', 'APFS', '-volname', 'flashcat-small', image])
       && run('hdiutil', ['attach', '-nobrowse', '-mountpoint', dir, image])) {
-      return { dir, unmount: () => { run('hdiutil', ['detach', dir, '-force']); fs.rmSync(image, { force: true }); } };
+      return {
+        dir,
+        unmount: () => {
+          run('hdiutil', ['detach', dir, '-force']);
+          fs.rmSync(image, { force: true });
+          removeMountPoint(dir);
+        }
+      };
     }
     fs.rmSync(image, { force: true });
   } else if (process.platform === 'linux' && run('sudo', ['-n', 'true'])) {
     if (run('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o', `size=8m,uid=${process.getuid()},gid=${process.getgid()}`,
       'flashcat-small', dir])) {
-      return { dir, unmount: () => run('sudo', ['-n', 'umount', dir]) };
+      return { dir, unmount: () => { run('sudo', ['-n', 'umount', dir]); removeMountPoint(dir); } };
     }
   }
   fs.rmSync(dir, { recursive: true, force: true });

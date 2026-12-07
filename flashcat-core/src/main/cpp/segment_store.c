@@ -25,6 +25,8 @@
 /* After a failed preallocation, how long appends drop without trying again. */
 #define FC_RETRY_MS 1000u
 #define FC_SEGMENT_SUFFIX ".seg"
+/* Held by fc_recover for its whole run, so that two processes never seal the orphans of a directory concurrently. */
+#define FC_RECOVER_LOCK "recover.lock"
 
 typedef struct {
     uint32_t magic;
@@ -53,8 +55,6 @@ struct fc_store {
     /* Owned by the calling thread. */
     fc_segment *active;
     uint64_t active_opened_ms; /* monotonic_ms(); the age of the active segment counts from here */
-    uint64_t last_created_ms;  /* batch names never go back in time, even when the clock does */
-    uint32_t seq;
     uint64_t rng;
     uint64_t retry_after_ms; /* monotonic_ms() */
     uint64_t dropped;
@@ -84,6 +84,10 @@ int64_t fc_test_wall_clock_shift_ms;
 volatile int fc_test_seal_delay_ms;
 /* Keeps the background thread from sealing, so that segments pile up in the queue. */
 volatile int fc_test_hold_seals;
+/* When not 0, the wall clock stands still at this time. */
+volatile uint64_t fc_test_wall_clock_fixed_ms;
+/* Makes every write of a batch file write nothing, as write(2) may. */
+volatile int fc_test_write_returns_zero;
 #define SEALS_HELD() (fc_test_hold_seals != 0)
 #else
 #define SEALS_HELD() 0
@@ -95,9 +99,31 @@ static uint64_t now_ms(void) {
     clock_gettime(CLOCK_REALTIME, &ts);
     uint64_t ms = (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 #ifdef FC_TEST_HOOKS
-    ms += (uint64_t)fc_test_wall_clock_shift_ms;
+    ms = fc_test_wall_clock_fixed_ms != 0 ? fc_test_wall_clock_fixed_ms : ms + (uint64_t)fc_test_wall_clock_shift_ms;
 #endif
     return ms;
+}
+
+/*
+ * The (created_ms, seq) of the next batch, shared by every store of the
+ * process: names never go back in time, even when the clock does, and a store
+ * opened after another one closed in the same millisecond still names its
+ * batches after the other's.
+ */
+static pthread_mutex_t name_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t name_last_ms;
+static uint32_t name_seq;
+
+static void next_batch_name(uint64_t *created_ms, uint32_t *seq) {
+    uint64_t wall = now_ms();
+    pthread_mutex_lock(&name_mu);
+    if (wall > name_last_ms) {
+        name_last_ms = wall;
+        name_seq = 0;
+    }
+    *created_ms = name_last_ms;
+    *seq = ++name_seq;
+    pthread_mutex_unlock(&name_mu);
 }
 
 /* Time for delays and ages: never jumps when the wall clock is changed. */
@@ -263,12 +289,19 @@ static fc_segment *segment_create(fc_store *store, int *err) {
 /* Writes all of buf at the file's current position. 0 or an errno. */
 static int write_all(int fd, const uint8_t *buf, size_t len) {
     while (len > 0) {
+#ifdef FC_TEST_HOOKS
+        ssize_t w = fc_test_write_returns_zero ? 0 : write(fd, buf, len);
+#else
         ssize_t w = write(fd, buf, len);
+#endif
         if (w < 0) {
             if (errno == EINTR) {
                 continue;
             }
             return errno;
+        }
+        if (w == 0) {
+            return EIO; /* no progress: looping would never end */
         }
         buf += w;
         len -= (size_t)w;
@@ -473,6 +506,30 @@ static int active_expired(const fc_store *store, uint64_t now) {
     return now - store->active_opened_ms > store->max_age_ms;
 }
 
+/*
+ * Whether a spare is ready now. Rolling the current segment for its age only
+ * then costs no wait, and never leaves the next event without a segment: on a
+ * full disk the current one is filled instead. After a failed preparation,
+ * asks for another one (at most every FC_RETRY_MS) and says no this time.
+ */
+static int spare_ready(fc_store *store, uint64_t now) {
+    pthread_mutex_lock(&store->mu);
+    int ready = store->spare != NULL;
+    if (!ready && store->prepare_failed && now >= store->retry_after_ms) {
+        store->prepare_failed = 0;
+        store->preparing = 1;
+        store->retry_after_ms = now + FC_RETRY_MS;
+        pthread_cond_broadcast(&store->cv);
+    }
+    pthread_mutex_unlock(&store->mu);
+    return ready;
+}
+
+/* Whether the current segment is to be rolled for its age. */
+static int roll_for_age(fc_store *store, uint64_t now) {
+    return active_expired(store, now) && spare_ready(store, now);
+}
+
 fc_store *fc_open(const char *dir, uint32_t capacity, uint64_t max_age_ms) {
     if (strlen(dir) + 64 >= FC_PATH_MAX || capacity < 2) {
         return NULL;
@@ -510,7 +567,7 @@ char *fc_reserve(fc_store *store, size_t n, fc_result *result) {
     if (store->active != NULL) {
         const fc_header *h = header_of(store->active);
         int full = n >= (size_t)(store->capacity - h->len);
-        if (full || active_expired(store, now)) {
+        if (full || roll_for_age(store, now)) {
             if (enqueue(store, store->active)) {
                 store->active = NULL;
             } else if (full) {
@@ -528,10 +585,7 @@ char *fc_reserve(fc_store *store, size_t n, fc_result *result) {
             return NULL;
         }
         fc_header *h = header_of(seg);
-        uint64_t wall = now_ms();
-        store->last_created_ms = wall > store->last_created_ms ? wall : store->last_created_ms;
-        h->created_ms = store->last_created_ms;
-        h->seq = ++store->seq;
+        next_batch_name(&h->created_ms, &h->seq);
         h->rand = (uint32_t)(rng_next(&store->rng) % 1000000u);
         store->active = seg;
         store->active_opened_ms = now;
@@ -559,7 +613,7 @@ fc_result fc_append(fc_store *store, const char *data, size_t n) {
 }
 
 int fc_seal(fc_store *store, int expired_only) {
-    if (store->active != NULL && (!expired_only || active_expired(store, monotonic_ms()))) {
+    if (store->active != NULL && (!expired_only || roll_for_age(store, monotonic_ms()))) {
         if (enqueue(store, store->active)) {
             store->active = NULL;
         }
@@ -643,7 +697,11 @@ static fc_segment *lock_unowned(const char *dir, const char *name) {
     return seg;
 }
 
-/* The names of the segment files in `dir`; *count of them. NULL when there are none. */
+/*
+ * The names of the segment files in `dir`; *count of them. NULL when there are
+ * none, or when they cannot all be listed: recovering some of them could seal
+ * a newer one before an older one that was left out.
+ */
 static char **list_segments(const char *dir, size_t *count) {
     *count = 0;
     DIR *d = opendir(dir);
@@ -652,28 +710,38 @@ static char **list_segments(const char *dir, size_t *count) {
     }
     size_t suffix = strlen(FC_SEGMENT_SUFFIX);
     char **names = NULL;
+    size_t n_names = 0;
     size_t cap = 0;
+    int failed = 0;
     struct dirent *entry;
-    while ((entry = readdir(d)) != NULL) {
+    while (!failed && (entry = readdir(d)) != NULL) {
         size_t n = strlen(entry->d_name);
         if (n <= suffix || strcmp(entry->d_name + n - suffix, FC_SEGMENT_SUFFIX) != 0) {
             continue;
         }
-        if (*count == cap) {
+        if (n_names == cap) {
             size_t next = cap == 0 ? 8 : cap * 2;
             char **grown = realloc(names, next * sizeof(char *));
             if (grown == NULL) {
+                failed = 1;
                 break;
             }
             names = grown;
             cap = next;
         }
-        names[*count] = strdup(entry->d_name);
-        if (names[*count] != NULL) {
-            (*count)++;
-        }
+        names[n_names] = strdup(entry->d_name);
+        failed = names[n_names] == NULL;
+        n_names += !failed;
     }
     closedir(d);
+    if (failed) {
+        for (size_t i = 0; i < n_names; i++) {
+            free(names[i]);
+        }
+        free(names);
+        return NULL;
+    }
+    *count = n_names;
     return names;
 }
 
@@ -684,9 +752,9 @@ static void free_names(char **names, size_t count) {
     free(names);
 }
 
-/* A locked segment to recover, and where its events go in the write order. */
+/* A segment to recover, and where its events go in the write order. */
 typedef struct {
-    fc_segment *seg;
+    const char *name;
     uint64_t created_ms;
     uint32_t seq;
 } fc_orphan;
@@ -697,73 +765,149 @@ static int compare_orphans(const void *a, const void *b) {
     if (x->created_ms != y->created_ms) {
         return x->created_ms < y->created_ms ? -1 : 1;
     }
-    return x->seq < y->seq ? -1 : x->seq > y->seq;
+    if (x->seq != y->seq) {
+        return x->seq < y->seq ? -1 : 1;
+    }
+    return strcmp(x->name, y->name);
 }
 
 /*
- * Locks and maps the segment if no process owns it and it holds events.
- * An empty or damaged segment is deleted; a segment of another format
- * version is left as it is.
+ * Where the segment goes in the write order, from its header read without a
+ * lock (it is read again once locked). One whose header cannot be read sorts
+ * first, and is looked at then.
  */
-static int take_orphan(const char *dir, const char *name, fc_orphan *out) {
-    fc_segment *seg = lock_unowned(dir, name);
-    if (seg == NULL) {
-        return 0;
+static void orphan_order(const char *dir, fc_orphan *orphan) {
+    orphan->created_ms = 0;
+    orphan->seq = 0;
+    char path[FC_PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s/%s", dir, orphan->name);
+    int fd = n < 0 || (size_t)n >= sizeof(path) ? -1 : open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return;
     }
-    struct stat st;
     fc_header h;
-    int valid = fstat(seg->fd, &st) == 0 && st.st_size >= (off_t)FC_HEADER_BYTES &&
-                pread(seg->fd, &h, sizeof(h), 0) == (ssize_t)sizeof(h) && h.magic == FC_MAGIC;
+    if (pread(fd, &h, sizeof(h), 0) == (ssize_t)sizeof(h) && h.magic == FC_MAGIC) {
+        orphan->created_ms = h.created_ms;
+        orphan->seq = h.seq;
+    }
+    close(fd);
+}
+
+typedef enum {
+    RECOVER_SEALED,
+    RECOVER_SKIPPED, /* held by a live process, gone, empty or damaged (deleted), or of another format version */
+    RECOVER_STOP     /* cannot be read or sealed now: left on disk, and the newer ones wait for it */
+} fc_recover_result;
+
+static fc_recover_result recover_one(const char *dir, const char *name) {
+    char path[FC_PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s/%s", dir, name);
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+        return RECOVER_SKIPPED; /* not a segment this library could have written */
+    }
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) {
+        return errno == ENOENT ? RECOVER_SKIPPED : RECOVER_STOP;
+    }
+    /*
+     * Not locked: held by a live process. (A file system without flock fails
+     * it otherwise, and its segments cannot be told from live ones.)
+     */
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return RECOVER_SKIPPED;
+    }
+    fc_segment *seg = calloc(1, sizeof(fc_segment));
+    if (seg == NULL) {
+        close(fd);
+        return RECOVER_STOP;
+    }
+    seg->fd = fd;
+    memcpy(seg->path, path, (size_t)n + 1);
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        segment_free(seg);
+        return RECOVER_STOP;
+    }
+    if (st.st_nlink == 0) {
+        segment_free(seg); /* sealed by another process in the meantime */
+        return RECOVER_SKIPPED;
+    }
+    fc_header h;
+    int valid = st.st_size >= (off_t)FC_HEADER_BYTES;
+    if (valid && pread(fd, &h, sizeof(h), 0) != (ssize_t)sizeof(h)) {
+        segment_free(seg); /* a read that failed says nothing about the segment */
+        return RECOVER_STOP;
+    }
+    valid = valid && h.magic == FC_MAGIC;
     if (valid && h.version != FC_VERSION) {
         segment_free(seg); /* written by another version of this library: not ours to read or delete */
-        return 0;
+        return RECOVER_SKIPPED;
     }
     valid = valid && h.len <= h.capacity && (off_t)FC_HEADER_BYTES + (off_t)h.len <= st.st_size;
     if (!valid || h.len == 0) {
         segment_discard(seg); /* empty, or its creator died before the header was written */
-        return 0;
+        return RECOVER_SKIPPED;
     }
     seg->map_bytes = FC_HEADER_BYTES + (size_t)h.len;
-    void *map = mmap(NULL, seg->map_bytes, PROT_READ, MAP_SHARED, seg->fd, 0);
+    void *map = mmap(NULL, seg->map_bytes, PROT_READ, MAP_SHARED, fd, 0);
     if (map == MAP_FAILED) {
         segment_free(seg);
-        return 0;
+        return RECOVER_STOP;
     }
     seg->map = map;
-    out->seg = seg;
-    out->created_ms = h.created_ms;
-    out->seq = h.seq;
-    return 1;
+    if (seal_segment(dir, seg) != 0) {
+        segment_free(seg);
+        return RECOVER_STOP;
+    }
+    return RECOVER_SEALED;
 }
 
 int fc_recover(const char *dir) {
     if (strlen(dir) + 64 >= FC_PATH_MAX) {
         return 0;
     }
+    /*
+     * One recovery per directory at a time, across processes: two of them
+     * sealing one orphan each could make a newer batch visible before an
+     * older one. No directory (or no lock) means nothing is recovered now.
+     */
+    char lock_path[FC_PATH_MAX];
+    snprintf(lock_path, sizeof(lock_path), "%s/" FC_RECOVER_LOCK, dir);
+    int lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (lock_fd < 0) {
+        return 0;
+    }
+    int locked = flock(lock_fd, LOCK_EX) == 0;
+    while (!locked && errno == EINTR) {
+        locked = flock(lock_fd, LOCK_EX) == 0;
+    }
+    int recovered = 0;
     size_t count = 0;
-    char **names = list_segments(dir, &count);
+    char **names = locked ? list_segments(dir, &count) : NULL;
     fc_orphan *orphans = count > 0 ? calloc(count, sizeof(fc_orphan)) : NULL;
-    size_t taken = 0;
-    for (size_t i = 0; orphans != NULL && i < count; i++) {
-        taken += (size_t)take_orphan(dir, names[i], &orphans[taken]);
+    if (orphans != NULL) {
+        for (size_t i = 0; i < count; i++) {
+            orphans[i].name = names[i];
+            orphan_order(dir, &orphans[i]);
+        }
+        qsort(orphans, count, sizeof(fc_orphan), compare_orphans);
+        /*
+         * Oldest first, one at a time (a segment open at a time, whatever their
+         * number), and none after one that cannot be sealed: like seal_queued,
+         * so that a newer batch is never there before an older one.
+         */
+        for (size_t i = 0; i < count; i++) {
+            fc_recover_result r = recover_one(dir, orphans[i].name);
+            if (r == RECOVER_STOP) {
+                break;
+            }
+            recovered += r == RECOVER_SEALED;
+        }
+        free(orphans);
     }
     free_names(names, count);
-    /*
-     * Oldest first, and none after one that fails (a full disk): like
-     * seal_queued, so that a newer batch is never there before an older one.
-     */
-    qsort(orphans, taken, sizeof(fc_orphan), compare_orphans);
-    int recovered = 0;
-    int failed = 0;
-    for (size_t i = 0; i < taken; i++) {
-        if (!failed && seal_segment(dir, orphans[i].seg) == 0) {
-            recovered++;
-        } else {
-            failed = 1;
-            segment_free(orphans[i].seg); /* stays on disk for the next recovery */
-        }
-    }
-    free(orphans);
+    close(lock_fd); /* releases the lock */
     return recovered;
 }
 

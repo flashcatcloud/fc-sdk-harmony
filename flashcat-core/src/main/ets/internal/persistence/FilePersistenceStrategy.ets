@@ -71,7 +71,10 @@ export interface UploadPersistence {
  * loses nothing. A segment holds one batch; it is sealed — written out as a
  * `batch-<createdMs>-<seq>-<rand>.ndjson` file — when full, when older than the
  * batch window, or on demand (rollActive, a force-rolled write). Only sealed
- * batches are visible to the drain. Segments left by a process that died are
+ * batches are visible to the drain. A force-rolled write (an error) does not
+ * seal on the caller's thread: it asks the next drain, which the writer
+ * triggers right away, to seal the segment first, so a burst of them shares
+ * one batch. Segments left by a process that died are
  * sealed by the next one to look (construction, and once a minute per drain),
  * also from the upload extension; a segment its process still holds is never
  * touched.
@@ -98,6 +101,15 @@ export class FilePersistenceStrategy implements UploadPersistence {
   // closed once consent is decided, which releases its segment locks.
   private writer: Object | null = null;
   private pendingWriter: Object | null = null;
+  // Set by close() (SDK stop): writes are refused from then on, and no store
+  // is opened again — a writer the host kept would otherwise hold segments
+  // and a background thread that nothing releases.
+  private closed: boolean = false;
+  // A store could not be opened: not tried again before the next drain or
+  // flush, instead of on every event.
+  private openFailed: boolean = false;
+  // A force-rolled event was written: the next drain seals the segment first.
+  private rollDue: boolean = false;
   // Quota accounting without a stat per batch per drain: bytes per batch file
   // (plain or claimed), kept across drains and reconciled with each listing.
   private sizes: Map<string, number> = new Map<string, number>();
@@ -156,9 +168,10 @@ export class FilePersistenceStrategy implements UploadPersistence {
   /**
    * Append one serialized event (without its newline). True when it is in a
    * segment, which survives the process being killed. When forceRoll, the
-   * segment is sealed too, so the event is drainable on the next scheduler
-   * tick (used for error/crash events). A seal that fails (a full disk) is
-   * retried later; the event is stored either way.
+   * next drain seals the segment before it reads, so the event is drainable on
+   * the next scheduler tick (used for error/crash events). The seal is left to
+   * that drain, off this call: the events of a burst share one batch. False
+   * after close().
    */
   write(serializedEvent: string, forceRoll: boolean = false): boolean {
     const writer: Object | null = this.openWriter();
@@ -166,7 +179,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
       return false;
     }
     if (forceRoll) {
-      storage.fcSeal(writer, false);
+      this.rollDue = true;
     }
     this.writtenSinceQuota += serializedEvent.length + 1;
     if (this.writtenSinceQuota >= MAX_BATCH_BYTES) {
@@ -178,6 +191,8 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   /** Seal the segment being written so its events become drainable (background/stop/flush). */
   rollActive(): void {
+    this.openFailed = false;
+    this.rollDue = false;
     if (this.writer !== null) {
       storage.fcSeal(this.writer, false);
     }
@@ -186,10 +201,12 @@ export class FilePersistenceStrategy implements UploadPersistence {
   /**
    * SDK stop: seal what was written and release both native stores — their
    * background threads, spare segments and locks — so that a later instance
-   * on the same directory can recover whatever could not be sealed. A write
-   * after this opens a new store.
+   * on the same directory can recover whatever could not be sealed. Writes
+   * after this are refused: the stopped SDK opens no store again.
    */
   close(): void {
+    this.closed = true;
+    this.rollDue = false;
     if (this.writer !== null) {
       storage.fcClose(this.writer);
       this.writer = null;
@@ -202,12 +219,22 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   private openWriter(): Object | null {
     if (this.writer === null) {
-      this.writer = storage.fcOpen(this.rootDir, MAX_BATCH_BYTES, this.batchAgeMs);
-      if (this.writer === null) {
-        FlashcatLog.e(`persist: cannot open the segment store in ${this.rootDir}`);
-      }
+      this.writer = this.openStore(this.rootDir);
     }
     return this.writer;
+  }
+
+  /** A new store on dir; null after close(), or until the next drain or flush once opening failed. */
+  private openStore(dir: string): Object | null {
+    if (this.closed || this.openFailed) {
+      return null;
+    }
+    const store: Object | null = storage.fcOpen(dir, MAX_BATCH_BYTES, this.batchAgeMs);
+    if (store === null) {
+      this.openFailed = true;
+      FlashcatLog.e(`persist: cannot open the segment store in ${dir}`);
+    }
+    return store;
   }
 
   private static appended(writer: Object, serializedEvent: string, what: string): boolean {
@@ -229,9 +256,8 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   writePending(serializedEvent: string): boolean {
     if (this.pendingWriter === null) {
-      this.pendingWriter = storage.fcOpen(this.pendingDir, MAX_BATCH_BYTES, this.batchAgeMs);
+      this.pendingWriter = this.openStore(this.pendingDir);
       if (this.pendingWriter === null) {
-        FlashcatLog.e(`persist: cannot open the segment store in ${this.pendingDir}`);
         return false;
       }
     }
@@ -371,6 +397,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
    */
   wipeAll(): void {
     this.wipePending();
+    this.rollDue = false;
     if (this.writer !== null) {
       // Released, not kept open: the next write opens a new store.
       storage.fcWipe(this.writer);
@@ -396,12 +423,17 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   // ---- drain ----
 
-  /** Oldest sealed batch ready to upload; seals the segment being written first if it is past its window. */
+  /**
+   * Oldest sealed batch ready to upload. Seals the segment being written first
+   * when a force-rolled event is in it, or when it is past its window.
+   */
   readNextBatch(): Batch | null {
     const now: number = Date.now();
+    this.openFailed = false;
     if (this.writer !== null) {
-      storage.fcSeal(this.writer, true);
+      storage.fcSeal(this.writer, !this.rollDue);
     }
+    this.rollDue = false;
     // Recover stale claims and dead processes' segments during the process's
     // lifetime, not only at construction — an orphaned .uploading file (process
     // killed mid-upload) must become drainable without waiting for a cold start.

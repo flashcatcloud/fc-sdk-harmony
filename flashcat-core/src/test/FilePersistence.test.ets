@@ -29,6 +29,12 @@ function readAllBatches(persistence: FilePersistenceStrategy): string {
   return all;
 }
 
+/** Writes the event in a batch of its own: seals the segment, as a flush does. */
+function writeBatch(persistence: FilePersistenceStrategy, line: string): void {
+  persistence.write(line);
+  persistence.rollActive();
+}
+
 function calls(): Record<string, number> {
   return (fs as Object as Record<string, Object>)['calls'] as Record<string, number>;
 }
@@ -78,7 +84,7 @@ export default function filePersistenceTests(): void {
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const ctx: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum');
-        persistence.write(eventLine(Date.now(), 'collected'), true);
+        writeBatch(persistence, eventLine(Date.now(), 'collected'));
         persistence.writePending(eventLine(Date.now(), 'buffered'));
 
         persistence.wipeAll();
@@ -92,7 +98,7 @@ export default function filePersistenceTests(): void {
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const ctx: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum');
-        persistence.write(eventLine(Date.now(), 'good'), true);
+        writeBatch(persistence, eventLine(Date.now(), 'good'));
 
         // Simulate a mid-append kill: raw partial JSON without trailing newline.
         const dir: string = `${(ctx as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
@@ -118,7 +124,7 @@ export default function filePersistenceTests(): void {
         const context: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         for (let i: number = 0; i < 300; i++) {
-          persistence.write(eventLine(Date.now(), `e${i}`), true);
+          writeBatch(persistence, eventLine(Date.now(), `e${i}`));
         }
         expect(batchCount(context)).assertEqual(300);
       });
@@ -129,7 +135,7 @@ export default function filePersistenceTests(): void {
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         const big: string = 'x'.repeat(400 * 1024);
         for (let i: number = 0; i < 14; i++) { // ~5.6 MB written, quota 4 MB
-          persistence.write(`{"marker":"m${i}","pad":"${big}"}`, true);
+          writeBatch(persistence, `{"marker":"m${i}","pad":"${big}"}`);
         }
         const kept: string = readAllBatches(persistence);
         expect(kept.indexOf('"m0"')).assertEqual(-1); // the oldest went
@@ -139,11 +145,11 @@ export default function filePersistenceTests(): void {
     it('openingABatchDoesNotRescanTheDirectory',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(fakeContext(), 'rum');
-        persistence.write(eventLine(Date.now(), 'first'), true); // first quota pass scans once
+        writeBatch(persistence, eventLine(Date.now(), 'first')); // first quota pass scans once
         const before: Record<string, number> = { 'list': calls()['listFileSync'], 'stat': calls()['statSync'],
           'access': calls()['accessSync'] };
         for (let i: number = 0; i < 200; i++) {
-          persistence.write(eventLine(Date.now(), `e${i}`), true); // each opens a new batch
+          writeBatch(persistence, eventLine(Date.now(), `e${i}`)); // each opens a new batch
         }
         expect(calls()['statSync'] - before['stat']).assertEqual(0);
         expect(calls()['listFileSync'] - before['list']).assertEqual(0);
@@ -156,12 +162,12 @@ export default function filePersistenceTests(): void {
         const dir: string = `${(context as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         for (let i: number = 0; i < 5; i++) {
-          persistence.write(eventLine(Date.now(), `keep${i}`), true); // oldest, small
+          writeBatch(persistence, eventLine(Date.now(), `keep${i}`)); // oldest, small
         }
         const keep: string[] = fs.listFileSync(dir).filter((n: string) => n.endsWith('.ndjson'));
         const big: string = 'x'.repeat(400 * 1024);
         for (let i: number = 0; i < 9; i++) { // + 3.6 MB, still under the 4 MB quota
-          persistence.write(`{"marker":"old${i}","pad":"${big}"}`, true);
+          writeBatch(persistence, `{"marker":"old${i}","pad":"${big}"}`);
         }
         expect(persistence.readNextBatch() !== null).assertTrue(); // a drain accounts for all of them
         // The deferred-upload process uploads and deletes the big ones.
@@ -171,7 +177,7 @@ export default function filePersistenceTests(): void {
           }
         }
         for (let i: number = 0; i < 9; i++) {
-          persistence.write(`{"marker":"new${i}","pad":"${big}"}`, true);
+          writeBatch(persistence, `{"marker":"new${i}","pad":"${big}"}`);
         }
         persistence.readNextBatch();
         // Stale accounting would count 7.2 MB and evict the small, still

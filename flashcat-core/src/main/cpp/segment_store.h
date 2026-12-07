@@ -19,8 +19,10 @@
  * (to a temporary name first, then renamed) and the segment file is deleted.
  * Those batch files are what the uploader reads. Seals complete in the order
  * the segments were filled, and a segment is not sealed before an older one
- * that failed to, so batch names sort in write order (they never go back in
- * time, even when the clock does).
+ * that failed to, so batch names sort in write order. Names are taken from
+ * one sequence for every store of the process: they never go back in time,
+ * even when the clock does, nor between a store closed and the next one
+ * opened. Between processes they follow the wall clock only.
  *
  * A process holds an exclusive flock on every segment it owns. A segment that
  * can be locked has no live owner (its process died, or its seal failed) and
@@ -58,7 +60,8 @@ fc_store *fc_open(const char *dir, uint32_t capacity, uint64_t max_age_ms);
 /*
  * Room for an event of `n` bytes: a pointer to at least n + 1 writable bytes
  * in the current segment. Seals the current segment first when the event
- * does not fit in it or the segment is past its age. The bytes count only
+ * does not fit in it, or when the segment is past its age and the next one
+ * is ready (on a full disk a segment is filled rather than rolled by age). The bytes count only
  * after fc_commit. On failure *result says why and NULL is returned.
  */
 char *fc_reserve(fc_store *store, size_t n, fc_result *result);
@@ -72,8 +75,9 @@ fc_result fc_append(fc_store *store, const char *data, size_t n);
 /*
  * Seals the current segment, and every segment waiting to be sealed before
  * it, on the calling thread: their batch files exist when this returns. With
- * `expired_only`, only a current segment past its age is sealed (otherwise
- * only a seal that failed earlier is retried). Returns 0, or the errno of a
+ * `expired_only`, only a current segment past its age is sealed, and only
+ * when the next one is ready (otherwise only a seal that failed earlier is
+ * retried). Returns 0, or the errno of a
  * seal that failed: that segment and the ones after it stay queued, in order,
  * for the next request.
  */
@@ -94,10 +98,12 @@ uint64_t fc_dropped(const fc_store *store);
 void fc_close(fc_store *store, int seal);
 
 /*
- * Seals the segments in `dir` that no process owns (see above), oldest first;
- * after a seal that fails the newer ones are left for the next call. Returns
- * the number of batch files written. Never touches a segment a live process
- * holds, nor one written by another format version.
+ * Seals the segments in `dir` that no process owns (see above), oldest first,
+ * one at a time; after one that cannot be opened, read or sealed the newer
+ * ones are left for the next call. Holds a lock on `dir`/recover.lock
+ * meanwhile, so that recoveries in two processes run one after the other.
+ * Returns the number of batch files written. Never touches a segment a live
+ * process holds, nor one written by another format version.
  */
 int fc_recover(const char *dir);
 
