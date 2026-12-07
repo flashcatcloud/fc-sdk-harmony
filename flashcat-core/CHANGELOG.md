@@ -60,6 +60,12 @@
   consent granted later in the same process does not store the cleared id again.
 - Kept: the consent record, the remote configuration cache and the crash
   de-duplication and crash-loop records (hashes and timestamps only).
+- `setUserInfo` keeps a copy of the user it is given, as Android does:
+  changing the record (or its `extraInfo`) after the call no longer changes
+  later events. Call `setUserInfo` or `addUserProperties` again instead.
+- Less main-thread work per event: the context snapshot is reused until the
+  device, network or user changes, and the write path builds no debug message
+  unless verbose logging is on.
 
 ## 0.8.2
 
