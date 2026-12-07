@@ -82,7 +82,10 @@ const fileIo = {
     }
     return nodeFs.readSync(fd, new Uint8Array(buf), 0, o.length ?? buf.byteLength, o.offset ?? null);
   },
-  writeSync: (fd, content) => { calls.writeSync += 1; return nodeFs.writeSync(fd, content); },
+  writeSync: (fd, content) => {
+    calls.writeSync += 1;
+    return nodeFs.writeSync(fd, content instanceof ArrayBuffer ? new Uint8Array(content) : content);
+  },
   // Promise API: settles on a later turn, as the device's does.
   open: (p, mode) => {
     calls.open += 1;

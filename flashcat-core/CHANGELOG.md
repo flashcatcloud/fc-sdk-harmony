@@ -16,10 +16,35 @@
   thread, so starting a new batch does not stall the main thread. Each feature
   keeps up to two of them (about 1 MB) besides its 4 MB quota. On a full disk
   new events are dropped, instead of risking a crash, until space is free
-  again (the drops are reported in the verbose log).
-- Batches are uploaded in the order their events were written, by every
-  process: the intake keeps the view update that arrives last, so a batch
-  overtaken by a later one would overwrite the newer view state.
+  again (the drops are reported in the verbose log); while no new batch can be
+  reserved, the current one keeps taking events past the batch window instead
+  of being closed early. Changing the device clock neither holds back new
+  events nor closes a batch early: a batch's age is measured on a clock the
+  user cannot set. Batch file names do follow the device clock, so batches
+  written by an earlier launch before the clock was set back upload after the
+  ones written since. The 4 MB quota (and
+  the pre-consent one) is kept while uploads are paused or the device is
+  offline, not only when a batch is uploaded.
+- Stopping the SDK writes out what was recorded and releases the storage
+  (its background thread, the file reserved in advance and the file locks):
+  an SDK initialized again in the same process uploads everything the stopped
+  one recorded, after it and in the order it was written. A stopped SDK
+  records nothing more, even through a writer obtained before `stop`: such a
+  write is dropped instead of reopening the storage.
+- Revoking consent and `clearAllData` delete the events a process that died
+  left behind without writing them out first, so they are gone on a full disk
+  too.
+- Within a process, batches are uploaded in the order their events were
+  written, including the batches left by a process that died, which are
+  written out oldest first, one recovery at a time even when the app and the
+  upload extension recover together: the intake keeps the view update that
+  arrives last, so a batch overtaken by a later one would overwrite the newer
+  view state. Between the app and the upload extension, uploading at the
+  same time, arrival order is not guaranteed.
+- An error or a crash no longer writes its batch out on the thread that
+  records it: the event is stored at once, and its batch is written out by the
+  upload it triggers, which follows right away. A burst of errors shares one
+  batch instead of taking one each.
 - Events collected while consent was pending upload after the events written
   before consent became pending and before the events written after the
   grant. They are stored like any other event, so they survive the process
