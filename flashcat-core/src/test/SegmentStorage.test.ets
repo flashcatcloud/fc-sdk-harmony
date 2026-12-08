@@ -116,6 +116,30 @@ function writeThroughCore(core: FlashcatCore, markers: string[]): EventWriter[] 
   return writers;
 }
 
+/** The file-system call counters of the fileIo shim. */
+function fsCalls(): Record<string, number> {
+  const counters: Record<string, number> = (fs as Object as Record<string, Object>)['calls'] as Record<string, number>;
+  return { 'list': counters['listFileSync'], 'stat': counters['statSync'], 'access': counters['accessSync'],
+    'read': counters['readTextSync'] };
+}
+
+/** How many calls of each kind were made since `before`. */
+function fsCallsSince(before: Record<string, number>): string {
+  const now: Record<string, number> = fsCalls();
+  return `list=${now['list'] - before['list']} stat=${now['stat'] - before['stat']} ` +
+    `access=${now['access'] - before['access']} read=${now['read'] - before['read']}`;
+}
+
+/** A batch file of `bytes` bytes of events with `marker`, as a process that sealed it at `createdMs` names it. */
+function writeBatch(dir: string, createdMs: number, seq: number, marker: string, bytes: number): void {
+  fs.mkdirSync(dir, true);
+  const line: string = event(marker, Math.max(0, bytes - event(marker).length - 1));
+  const file = fs.openSync(`${dir}/batch-${createdMs}-${String(seq).padStart(8, '0')}-1.ndjson`,
+    fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+  fs.writeSync(file.fd, `${line}\n`);
+  fs.closeSync(file);
+}
+
 export default function segmentStorageTests(): void {
   describe('SegmentStorage', (): void => {
     afterAll((): void => {
@@ -194,7 +218,7 @@ export default function segmentStorageTests(): void {
         persistence.migratePending();
 
         expect(drainMarkers(persistence).join(',')).assertEqual('legacy-1,legacy-2,pending');
-        expect(fs.listFileSync(pendingDir).filter((n: string) => n.endsWith('.ndjson')).length).assertEqual(0);
+        expect(eventFiles(pendingDir).join(',')).assertEqual('');
       });
 
     it('wipeAllDiscardsEventsNotSealedYet',
@@ -412,6 +436,175 @@ export default function segmentStorageTests(): void {
         expect(persistence.write(event('next'), true)).assertTrue();
         const batch: Batch | null = persistence.readNextBatch();
         expect(batch !== null && batch.eventCount === 1 && batch.data.length === MAX_EVENT_BYTES - 1).assertTrue();
+      });
+    it('constructionReadsNothingAndRecoversNothing',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // Construction runs on the host's main thread when a feature is
+        // enabled: no listing, no stat, no native recovery (which would leave
+        // its lock file behind).
+        const context: common.Context = fakeContext();
+        fs.mkdirSync(`${rumDir(context)}/pending`, true);
+        writeDeadSegment(rumDir(context), 'seg-dead.seg', Date.now() - 5000, [event('dead')]);
+        writeDeadSegment(`${rumDir(context)}/pending`, 'seg-dead.seg', Date.now() - 5000, [event('dead-pending')]);
+        writeBatch(rumDir(context), Date.now() - 6000, 1, 'sealed', 100);
+        const before: Record<string, number> = fsCalls();
+
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+
+        expect(fsCallsSince(before)).assertEqual('list=0 stat=0 access=0 read=0');
+        expect(segmentFiles(rumDir(context)).join(',')).assertEqual('seg-dead.seg');
+        expect(segmentFiles(`${rumDir(context)}/pending`).join(',')).assertEqual('seg-dead.seg');
+        expect(fs.accessSync(`${rumDir(context)}/recover.lock`)).assertFalse();
+        expect(fs.accessSync(`${rumDir(context)}/pending/recover.lock`)).assertFalse();
+        // The first drain does it, before it claims anything.
+        expect(drainMarkers(persistence).join(',')).assertEqual('sealed,dead');
+      });
+
+    it('enablingAFeatureUnderGrantedListsNothingAndRecoversNothing',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // A launch after one that used the pre-consent store, was granted and
+        // was then killed: its batches and a segment are left. Enabling the
+        // feature checks only that there is no pre-consent data to settle.
+        const context: common.Context = coreContext();
+        const first: FlashcatCore = startCore(context, TrackingConsent.PENDING);
+        writeThroughCore(first, ['p0']);
+        first.setTrackingConsent(TrackingConsent.GRANTED);
+        writeThroughCore(first, ['g0']);
+        first.stop();
+        writeDeadSegment(rumDir(context), 'seg-dead.seg', Date.now() + 1, [event('killed')]);
+        const core: FlashcatCore = new FlashcatCore(`segment-enable-${dirSeq++}`, context,
+          new ConfigurationBuilder('token', 'prod').build(), TrackingConsent.GRANTED, false);
+        core.initialize();
+        const before: Record<string, number> = fsCalls();
+
+        core.registerFeature(new RumFeature());
+
+        expect(fsCallsSince(before)).assertEqual('list=0 stat=0 access=1 read=0'); // the pre-consent dir is gone
+        expect(segmentFiles(rumDir(context)).join(',')).assertEqual('seg-dead.seg');
+        expect(fs.accessSync(`${rumDir(context)}/recover.lock`)).assertFalse();
+        core.stop();
+        expect(drainMarkers(new FilePersistenceStrategy(context, 'rum')).join(',')).assertEqual('p0,g0,killed');
+      });
+
+    it('aDeadProcesssEventsUploadBeforeThoseWrittenAndSealedBeforeTheFirstDrain',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The intake keeps the last view update to arrive: what a killed
+        // process wrote goes first, even when this one has written and sealed
+        // batches of its own before anything was recovered.
+        const context: common.Context = fakeContext();
+        fs.mkdirSync(rumDir(context), true);
+        writeDeadSegment(rumDir(context), 'seg-dead.seg', Date.now() - 5000, [event('dead-1'), event('dead-2')]);
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        persistence.write(event('new-1'));
+        persistence.rollActive();
+        persistence.write(event('new-2'), true);
+        expect(batchFiles(rumDir(context)).length).assertEqual(1); // sealed, the dead segment not yet
+
+        expect(drainMarkers(persistence).join(',')).assertEqual('dead-1,dead-2,new-1,new-2');
+        persistence.close();
+      });
+
+    it('anUploadOnlyInstanceRecoversADeadProcesssEventsOnItsFirstDrainInOrder',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The upload extension: initializing it opens a pipeline per feature
+        // dir and recovers nothing; its drain takes the killed main process's
+        // segment in order with the batches, and leaves a live writer's alone.
+        const context: common.Context = coreContext();
+        const main: FlashcatCore = startCore(context, TrackingConsent.GRANTED); // persists GRANTED
+        writeThroughCore(main, ['m0']);
+        main.stop();
+        writeDeadSegment(rumDir(context), 'seg-dead.seg', Date.now() + 1, [event('killed')]);
+        const live: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        live.write(event('live'));
+        const extension: FlashcatCore = new FlashcatCore(`segment-ext-${dirSeq++}`, context,
+          new ConfigurationBuilder('token', 'prod').build(), TrackingConsent.NOT_GRANTED, true);
+        extension.initialize();
+        expect(segmentFiles(rumDir(context)).indexOf('seg-dead.seg') >= 0).assertTrue();
+        extension.stop();
+
+        expect(drainMarkers(new FilePersistenceStrategy(context, 'rum')).join(',')).assertEqual('m0,killed');
+        expect(segmentText(rumDir(context)).indexOf('"live"') >= 0).assertTrue();
+        live.close();
+      });
+
+    it('revokingOrClearingBeforeTheFirstDrainDeletesADeadProcesssEvents',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        for (const how of ['revoke', 'clear', 'refused-at-start']) {
+          const context: common.Context = coreContext();
+          fs.mkdirSync(`${rumDir(context)}/pending`, true);
+          writeDeadSegment(rumDir(context), 'seg-dead.seg', Date.now() - 5000, [event('dead')]);
+          writeDeadSegment(`${rumDir(context)}/pending`, 'seg-dead.seg', Date.now() - 5000, [event('dead-pending')]);
+          const core: FlashcatCore = startCore(context,
+            how === 'refused-at-start' ? TrackingConsent.NOT_GRANTED : TrackingConsent.GRANTED);
+          if (how === 'revoke') {
+            core.setTrackingConsent(TrackingConsent.NOT_GRANTED);
+          } else if (how === 'clear') {
+            core.clearAllData();
+          }
+          core.stop();
+          expect(`${how}: ${segmentFiles(rumDir(context)).join(',')}`).assertEqual(`${how}: `);
+          expect(`${how}: ${eventFiles(`${rumDir(context)}/pending`).join(',')}`).assertEqual(`${how}: `);
+          expect(`${how}: ${drainMarkers(new FilePersistenceStrategy(context, 'rum')).join(',')}`)
+            .assertEqual(`${how}: `);
+        }
+      });
+
+    it('theFirstDrainKeepsTheQuotaOverWhatAnEarlierLaunchLeft',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // 6 MB of batches and a segment left: sizes are first counted by the
+        // drain, which still evicts the oldest before it claims.
+        const context: common.Context = fakeContext();
+        const base: number = Date.now() - 60000;
+        for (let i: number = 0; i < 12; i++) {
+          writeBatch(rumDir(context), base + i, 1, `b${i}`, 512 * 1024 - 64);
+        }
+        writeDeadSegment(rumDir(context), 'seg-dead.seg', base + 100, [event('dead')]);
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+
+        const batch: Batch | null = persistence.readNextBatch();
+        const left: string[] = fs.listFileSync(rumDir(context)).filter((n: string) => n.startsWith('batch-'));
+        const bytes: number = left.reduce((sum: number, n: string) => sum + fs.statSync(`${rumDir(context)}/${n}`).size, 0);
+        expect(bytes <= MAX_TOTAL_BYTES).assertTrue();
+        expect(bytes > MAX_TOTAL_BYTES - MAX_EVENT_BYTES).assertTrue(); // only the oldest went
+        expect(batch !== null && batch.data.indexOf('"b4"') >= 0).assertTrue(); // the oldest one kept
+        persistence.deleteBatch((batch as Batch).batchId);
+        expect(drainMarkers(persistence).join(',')).assertEqual('b5,b6,b7,b8,b9,b10,b11,dead');
+      });
+
+    it('writesBeforeTheFirstDrainKeepTheQuotaOverWhatAnEarlierLaunchLeft',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // Offline from the start: no drain, the writes count the sizes themselves.
+        const context: common.Context = fakeContext();
+        for (let i: number = 0; i < 12; i++) {
+          writeBatch(rumDir(context), Date.now() - 60000 + i, 1, `b${i}`, 512 * 1024 - 64);
+        }
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        for (let i: number = 0; i < 1024; i++) {
+          persistence.write(event(`e${i}`, 1000));
+        }
+        expect(batchBytes(rumDir(context)) <= MAX_TOTAL_BYTES + MAX_EVENT_BYTES).assertTrue();
+        persistence.close();
+      });
+
+    it('preConsentDataThatCannotBeMigratedKeepsItsDirectoryForTheNextGrant',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The pre-consent directory is removed only once empty: a segment
+        // whose seal fails stays, and a later grant (here: the next launch)
+        // still finds and migrates it.
+        const context: common.Context = coreContext();
+        const pendingDir: string = `${rumDir(context)}/pending`;
+        deadSegmentThatCannotBeSealed(pendingDir, 'dead-pending');
+        const first: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        first.migratePending();
+        expect(segmentFiles(pendingDir).join(',')).assertEqual('seg-dead.seg');
+        first.close();
+
+        fs.rmdirSync(`${pendingDir}/batch-1000-00000001-7.ndjson.tmp`);
+        const core: FlashcatCore = startCore(context, TrackingConsent.GRANTED);
+        writeThroughCore(core, ['g0']);
+        core.stop();
+        expect(fs.accessSync(pendingDir)).assertFalse();
+        expect(drainMarkers(new FilePersistenceStrategy(context, 'rum')).join(',')).assertEqual('dead-pending,g0');
       });
   });
 }

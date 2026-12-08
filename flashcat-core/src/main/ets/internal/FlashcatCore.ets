@@ -689,7 +689,7 @@ export class FlashcatCore implements SdkCore {
           continue;
         }
         // Upload only: this process writes no events, so it opens no segment
-        // of its own. Constructing it seals the segments a dead main process
+        // of its own. Its first drain seals the segments a dead main process
         // left; those of a live (even frozen) one are left alone.
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(this.context, name, this.configuration.batchSize);

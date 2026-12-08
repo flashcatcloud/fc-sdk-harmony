@@ -37,6 +37,8 @@ const PENDING_DIR: string = 'pending';
 // The single pre-consent file earlier versions appended to; migrated before the
 // pending batches, which are newer.
 const LEGACY_PENDING_FILE: string = 'pending.ndjson';
+// Created in a directory by the native recovery (FC_RECOVER_LOCK, segment_store.c).
+const RECOVER_LOCK_FILE: string = 'recover.lock';
 // Without a cap an app that stays PENDING keeps pre-consent data without limit
 // (keep-alive alone is ~240 KB/h). Past it the oldest pending batches go.
 export const MAX_PENDING_BYTES: number = 4 * 1024 * 1024;
@@ -75,9 +77,9 @@ export interface UploadPersistence {
  * seal on the caller's thread: it asks the next drain, which the writer
  * triggers right away, to seal the segment first, so a burst of them shares
  * one batch. Segments left by a process that died are
- * sealed by the next one to look (construction, and once a minute per drain),
- * also from the upload extension; a segment its process still holds is never
- * touched.
+ * sealed by the next one to look (its first drain, and once a minute per
+ * drain), also from the upload extension; a segment its process still holds is
+ * never touched. Construction does no file-system work at all.
  *
  * Upload order: the intake keeps the last view update to ARRIVE, so batches
  * must be uploaded in the order their events were written. Segments are sealed
@@ -148,41 +150,12 @@ export class FilePersistenceStrategy implements UploadPersistence {
     this.rootDir = `${filesDir}/flashcat/${featureName}`;
     this.pendingDir = `${this.rootDir}/${PENDING_DIR}`;
     FlashcatLog.d(`persistence[${featureName}]: filesDir=${filesDir} rootDir=${this.rootDir}`);
-    this.ensureDir(this.rootDir);
-    // Events a killed process left in its segments are older than anything
-    // written from now on: they become batches before the first drain.
-    this.sweep(Date.now());
-    storage.fcRecover(this.pendingDir);
-    this.rescanSizes();
-  }
-
-  private ensureDir(dir: string): void {
-    // accessSync can THROW (not return false) when the path is missing on some
-    // HarmonyOS versions, so never gate mkdir on it. Create recursively and treat
-    // an "already exists" failure as success.
-    let exists: boolean = false;
-    try {
-      exists = fs.accessSync(dir);
-    } catch (_a) {
-      exists = false;
-    }
-    if (exists) {
-      return;
-    }
-    try {
-      fs.mkdirSync(dir, true); // recursive: creates intermediate dirs too
-    } catch (_e) {
-      // Possibly created concurrently / already present — verify, else log.
-      let ok: boolean = false;
-      try {
-        ok = fs.accessSync(dir);
-      } catch (_v) {
-        ok = false;
-      }
-      if (!ok) {
-        FlashcatLog.e(`ensureDir failed for ${dir}`);
-      }
-    }
+    // Nothing is read here: construction runs on the host's main thread when a
+    // feature is enabled. Segments a killed process left, stale claims and the
+    // quota bookkeeping are taken care of by the first drain, before it claims
+    // anything (readNextBatch): a recovered segment keeps the name its process
+    // gave it, older than any batch of this one, so it still uploads first.
+    // The stores create their directory when they are opened.
   }
 
   // ---- main (granted) writes ----
@@ -301,16 +274,26 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * Each pending batch is deleted only once all its events are appended, so a
    * kill or a full disk mid-migration duplicates at most, never loses: what is
    * left is migrated on the next grant.
+   *
+   * Also runs when a feature is enabled under GRANTED, on the host's main
+   * thread, to settle what an earlier launch left before consent was decided:
+   * that has to happen before this launch writes anything, so it cannot wait
+   * for the first drain. The pending directory exists only while it may hold
+   * something — it is removed once everything is migrated — so in the usual
+   * case this costs one check that it is not there.
    */
   migratePending(): void {
     if (this.pendingWriter !== null) {
       // Sealed and unlocked: a segment whose seal failed is now recoverable.
       storage.fcClose(this.pendingWriter);
       this.pendingWriter = null;
+    } else if (!FilePersistenceStrategy.exists(this.pendingDir)) {
+      return; // nothing was written before consent, or all of it is migrated
     }
     storage.fcRecover(this.pendingDir);
     const names: string[] = this.trimPending();
     if (names.length === 0) {
+      this.removePendingDirIfEmpty();
       return;
     }
     const writer: Object | null = this.openWriter();
@@ -344,6 +327,22 @@ export class FilePersistenceStrategy implements UploadPersistence {
     }
     // Uploadable now, as they were collected long enough ago.
     storage.fcSeal(writer, false);
+    this.removePendingDirIfEmpty();
+  }
+
+  /**
+   * Removes the pending directory when nothing but the recovery lock is left in
+   * it: no batch kept for the next grant, no segment that could not be sealed.
+   * Its absence is what lets the next launch skip migratePending's work.
+   */
+  private removePendingDirIfEmpty(): void {
+    try {
+      if (fs.listFileSync(this.pendingDir).every((n: string) => n === RECOVER_LOCK_FILE)) {
+        fs.rmdirSync(this.pendingDir);
+      }
+    } catch (_e) {
+      // Kept: the next grant looks again.
+    }
   }
 
   /**
@@ -456,9 +455,13 @@ export class FilePersistenceStrategy implements UploadPersistence {
       storage.fcSeal(this.writer, !this.rollDue);
     }
     this.rollDue = false;
-    // Recover stale claims and dead processes' segments during the process's
-    // lifetime, not only at construction — an orphaned .uploading file (process
-    // killed mid-upload) must become drainable without waiting for a cold start.
+    // Recover stale claims and dead processes' segments: on this instance's
+    // first drain (sweptMs is 0), before anything is listed or claimed — the
+    // constructor leaves it to here — and then once a minute, so that an
+    // orphaned .uploading file (process killed mid-upload) becomes drainable
+    // without waiting for a cold start. Recovered segments keep the names their
+    // process gave them, so they are claimed before this process's batches
+    // even when those were sealed first (by the seal above).
     if (now - this.sweptMs >= SWEEP_INTERVAL_MS) {
       this.sweep(now);
     }
@@ -569,13 +572,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * over live data.
    */
   private restoreTargetName(originalName: string): string {
-    let exists: boolean = false;
-    try {
-      exists = fs.accessSync(`${this.rootDir}/${originalName}`);
-    } catch (_e) {
-      exists = false;
-    }
-    if (!exists) {
+    if (!FilePersistenceStrategy.exists(`${this.rootDir}/${originalName}`)) {
       return originalName;
     }
     const stem: string = originalName.slice(0, originalName.length - BATCH_SUFFIX.length);
@@ -717,14 +714,6 @@ export class FilePersistenceStrategy implements UploadPersistence {
     }
   }
 
-  /** Rebuild the per-batch byte map from the directory. */
-  private rescanSizes(): void {
-    const names: string[] | null = this.listBatchFiles();
-    if (names !== null) {
-      this.reconcileSizes(names); // a directory that cannot be listed keeps what we had
-    }
-  }
-
   /**
    * Rebuild the per-batch byte map from a directory listing: sizes already
    * known are kept, only names not seen before are stat'ed. A claim keeps the
@@ -738,6 +727,14 @@ export class FilePersistenceStrategy implements UploadPersistence {
       next.set(n, known !== undefined ? known : FilePersistenceStrategy.sizeOf(`${this.rootDir}/${n}`));
     }
     this.sizes = next;
+  }
+
+  private static exists(path: string): boolean {
+    try {
+      return fs.accessSync(path);
+    } catch (_e) {
+      return false; // accessSync throws instead of returning false for a missing path on some versions
+    }
   }
 
   private static unlinkQuietly(path: string): void {

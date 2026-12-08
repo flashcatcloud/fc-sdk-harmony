@@ -13,6 +13,12 @@
   that died are uploaded by the next launch or by the upload extension, before
   anything written after them. A crash record no longer waits for the events
   before it to be written out.
+- Enabling a feature no longer reads the storage directory: the events a
+  dead process left, and the batch sizes the quota counts, are taken care of
+  by the first upload pass, before it picks a batch, so they still upload
+  first. Under granted consent, enabling a feature now only checks that no
+  pre-consent events are left to move (the pre-consent directory is removed
+  once it is empty).
 - When the app is packaged without that library (an ABI filter that leaves
   out the device's ABI, for example), the SDK says so in one error log, even
   without verbose logging, and records nothing; the upload extension too.
