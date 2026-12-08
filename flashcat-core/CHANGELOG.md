@@ -46,11 +46,6 @@
   it: the event is stored at once, and its batch is written out by the upload
   pass it triggers, which is scheduled right away and also runs on the main
   thread. A burst of errors shares one batch instead of taking one each.
-- Note, unchanged from earlier versions: when the app is killed while a batch
-  is being uploaded, a later launch (or the upload extension) sends that batch
-  again once 10 minutes have passed since the interrupted upload started, so
-  up to about 10 minutes after the next launch. If the interrupted request had
-  reached the intake, the intake receives the batch twice.
 - Events collected while consent was pending upload after the events written
   before consent became pending and before the events written after the
   grant. They are stored like any other event, so they survive the process
