@@ -432,10 +432,12 @@ export default function segmentStorageTests(): void {
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         // On a full disk a seal fails; discarded events must not survive it
         // and be uploaded later.
+        // Planted before the store is constructed: its recovery, which starts
+        // then, finds the segment that cannot be sealed already there.
         const context: common.Context = fakeContext();
-        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         deadSegmentThatCannotBeSealed(rumDir(context), 'dead');
         deadSegmentThatCannotBeSealed(`${rumDir(context)}/pending`, 'dead-pending');
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         persistence.wipeAll();
 
         expect(segmentFiles(rumDir(context)).join(',')).assertEqual('');
