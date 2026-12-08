@@ -871,6 +871,10 @@ int fc_recover(const char *dir) {
      * One recovery per directory at a time, across processes: two of them
      * sealing one orphan each could make a newer batch visible before an
      * older one. No directory (or no lock) means nothing is recovered now.
+     * The lock is never waited for: the caller may be the main thread, and
+     * the holder may be a process the system has frozen. A recovery that
+     * finds the lock taken recovers nothing this time; the orphans stay on
+     * disk for the next call.
      */
     char lock_path[FC_PATH_MAX];
     snprintf(lock_path, sizeof(lock_path), "%s/" FC_RECOVER_LOCK, dir);
@@ -878,9 +882,9 @@ int fc_recover(const char *dir) {
     if (lock_fd < 0) {
         return 0;
     }
-    int locked = flock(lock_fd, LOCK_EX) == 0;
+    int locked = flock(lock_fd, LOCK_EX | LOCK_NB) == 0;
     while (!locked && errno == EINTR) {
-        locked = flock(lock_fd, LOCK_EX) == 0;
+        locked = flock(lock_fd, LOCK_EX | LOCK_NB) == 0;
     }
     int recovered = 0;
     size_t count = 0;

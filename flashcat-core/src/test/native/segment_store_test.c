@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -881,9 +882,10 @@ static int test_recovery_stops_at_a_segment_it_cannot_open(void) {
 
 /*
  * Two processes recovering one directory at once (the app and the upload
- * extension): the second waits for the first, so the batches appear oldest
- * first. Here the second one's seals are fast and the first one's slow: were
- * they to run side by side, the second would seal a newer segment first.
+ * extension): the second leaves the segments to the first, so the batches
+ * appear oldest first. Here the second one's seals are fast and the first
+ * one's slow: were they to run side by side, the second would seal a newer
+ * segment first.
  */
 static int test_two_recoveries_run_one_after_the_other(void) {
     char dir[512];
@@ -916,6 +918,43 @@ static int test_two_recoveries_run_one_after_the_other(void) {
         sleep_ms(2);
     }
     CHECK(!out_of_order, "a newer batch was there before an older one");
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 30 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
+/*
+ * A recovery never waits for the recovery lock: its holder may be a process
+ * the system has frozen, and the caller the main thread. While the lock is
+ * held, a recovery returns at once and seals nothing; once it is released, the
+ * next one seals every segment, oldest first. The recovery runs in a child
+ * under an alarm, so that one that waits fails the test instead of hanging it.
+ */
+static int test_a_held_recovery_lock_is_not_waited_for(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    CHECK(dead_segments_newest_first(dir, 3), "segments");
+    char lock_path[1024];
+    snprintf(lock_path, sizeof(lock_path), "%s/recover.lock", dir);
+    int holder = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    CHECK(holder >= 0 && flock(holder, LOCK_EX | LOCK_NB) == 0, "lock the recovery");
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(2);
+        _exit(fc_recover(dir));
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    long took = elapsed_ms(&start);
+    int segments = count(dir, ".seg");
+    close(holder); /* releases the lock */
+    CHECK(WIFEXITED(status), "the recovery waited for the lock (signal %d)", WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    CHECK(WEXITSTATUS(status) == 0 && segments == 3, "recovered %d, %d segments left", WEXITSTATUS(status), segments);
+    CHECK(took < 1000, "took %ld ms", took);
+    CHECK(fc_recover(dir) == 3, "every segment once the lock is free");
     int ordered;
     long lines = drain(dir, &ordered);
     CHECK(lines == 30 && ordered, "lines=%ld ordered=%d", lines, ordered);
@@ -996,6 +1035,7 @@ int main(int argc, char **argv) {
     RUN(test_recovery_needs_few_file_descriptors);
     RUN(test_recovery_stops_at_a_segment_it_cannot_open);
     RUN(test_two_recoveries_run_one_after_the_other);
+    RUN(test_a_held_recovery_lock_is_not_waited_for);
     RUN(test_a_write_that_makes_no_progress_fails_the_seal);
     printf("%d passed, %d failed (native)\n", passed, failures);
     return failures == 0 ? 0 : 1;

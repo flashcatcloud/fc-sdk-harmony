@@ -101,7 +101,9 @@ void fc_close(fc_store *store, int seal);
  * Seals the segments in `dir` that no process owns (see above), oldest first,
  * one at a time; after one that cannot be opened, read or sealed the newer
  * ones are left for the next call. Holds a lock on `dir`/recover.lock
- * meanwhile, so that recoveries in two processes run one after the other.
+ * meanwhile, so that recoveries in two processes run one after the other;
+ * never waits for it: while another process holds it, returns 0 at once and
+ * leaves every orphan for a later call.
  * Returns the number of batch files written. Never touches a segment a live
  * process holds, nor one written by another format version.
  */
