@@ -64,6 +64,13 @@ class FakePersistence implements UploadPersistence {
     this.batch = batch;
   }
 
+  recovery(): Promise<void> | null {
+
+    return null;
+
+  }
+
+
   readNextBatch(): Batch | null {
     this.reads += 1;
     return this.reads === 1 ? this.batch : null;
@@ -88,6 +95,13 @@ class QueuePersistence implements UploadPersistence {
   constructor(batches: Array<Batch>) {
     this.batches = batches;
   }
+
+  recovery(): Promise<void> | null {
+
+    return null;
+
+  }
+
 
   readNextBatch(): Batch | null {
     this.readCount += 1;

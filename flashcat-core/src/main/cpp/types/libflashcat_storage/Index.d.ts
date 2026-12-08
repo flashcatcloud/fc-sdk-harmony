@@ -19,3 +19,11 @@ export const fcClose: (store: Object) => void;
 export const fcRecover: (dir: string) => number;
 /** Deletes the segments in dir that no live process holds, without sealing them; returns how many were deleted. */
 export const fcDiscard: (dir: string) => number;
+/**
+ * Runs fcRecover(dir) on a worker thread, then calls onDone(recovered) on the calling thread (-1: another
+ * recovery kept the lock, nothing was recovered). A handle for
+ * fcRecoverCancel, or null when the run could not be started (onDone is then never called).
+ */
+export const fcRecoverStart: (dir: string, onDone: (recovered: number) => void) => Object | null;
+/** From now on the run started with fcRecoverStart seals nothing more; waits only for a segment being sealed. */
+export const fcRecoverCancel: (recovery: Object) => void;

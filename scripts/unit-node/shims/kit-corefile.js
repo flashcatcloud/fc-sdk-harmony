@@ -28,7 +28,7 @@ function flagsFor(mode) {
 }
 
 // Call counters, so tests can pin how much file-system work a path does.
-const calls = { openSync: 0, writeSync: 0, readSync: 0, accessSync: 0, listFileSync: 0, statSync: 0, readTextSync: 0, stat: 0, readText: 0, open: 0, write: 0 };
+const calls = { rmdirSync: 0, rmdirSyncNotEmpty: 0, openSync: 0, writeSync: 0, readSync: 0, accessSync: 0, listFileSync: 0, statSync: 0, readTextSync: 0, stat: 0, readText: 0, open: 0, write: 0 };
 
 // Kernel pseudo files (/proc/...): content on read, but a size of 0 — and the
 // device's readTextSync reads only as many bytes as the size says. Tests put
@@ -124,7 +124,17 @@ const fileIo = {
     const s = nodeFs.statSync(p);
     return { size: s.size, mtimeMs: s.mtimeMs, isDirectory: () => s.isDirectory() };
   },
-  rmdirSync: (p) => nodeFs.rmSync(p, { recursive: true, force: true })
+  // The device's rmdir deletes a directory with what is in it. The SDK must not
+  // count on that: calls on a directory that is not empty are counted.
+  rmdirSync: (p) => {
+    calls.rmdirSync += 1;
+    try {
+      if (nodeFs.readdirSync(p).length > 0) {
+        calls.rmdirSyncNotEmpty += 1;
+      }
+    } catch (_e) { /* missing: rmSync below is a no-op */ }
+    nodeFs.rmSync(p, { recursive: true, force: true });
+  }
 };
 
 module.exports = { fileIo };

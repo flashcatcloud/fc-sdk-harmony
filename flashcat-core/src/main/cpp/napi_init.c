@@ -6,6 +6,7 @@
 #endif
 #include <stdbool.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "segment_store.h"
 
@@ -194,6 +195,156 @@ static napi_value js_discard(napi_env env, napi_callback_info info) {
 }
 
 /*
+ * A recovery run off the JS thread (fcRecoverStart). Its fields other than
+ * `dir`, `cancel` and `recovered` are touched on the JS thread only: the
+ * completion and the handle's finalizer both run there.
+ */
+typedef struct {
+    char dir[FC_DIR_MAX];
+    fc_cancel cancel;
+    int recovered; /* written by the worker, read on completion */
+    int running;
+    int handle_gone;
+    napi_async_work work;
+    napi_ref on_done;
+} recovery_job;
+
+static void recovery_job_free(recovery_job *job) {
+    fc_cancel_destroy(&job->cancel);
+    free(job);
+}
+
+/* While another recovery holds the lock: tries again this often, this many times, then gives up. */
+#define FC_LOCK_RETRY_MS 20
+#define FC_LOCK_RETRIES 10
+
+/*
+ * On a worker thread: no Node-API call here. The lock is held by another
+ * recovery for as long as it seals (usually milliseconds); waiting for it a
+ * little here costs no thread anything, so that the drain waiting for this run
+ * does not go ahead while orphans are still segments. A holder that keeps it
+ * longer (a frozen process) is given up on, as fc_recover does at once.
+ */
+static void recovery_execute(napi_env env, void *data) {
+    (void)env;
+    recovery_job *job = (recovery_job *)data;
+    int recovered = fc_recover_cancellable(job->dir, &job->cancel);
+    for (int i = 0; recovered < 0 && i < FC_LOCK_RETRIES && !__atomic_load_n(&job->cancel.cancelled, __ATOMIC_SEQ_CST);
+         i++) {
+        usleep(FC_LOCK_RETRY_MS * 1000);
+        recovered = fc_recover_cancellable(job->dir, &job->cancel);
+    }
+    job->recovered = recovered;
+}
+
+/* On the JS thread: reports the result, then releases what the run held. */
+static void recovery_complete(napi_env env, napi_status status, void *data) {
+    recovery_job *job = (recovery_job *)data;
+    napi_value callback = NULL;
+    if (job->on_done != NULL && napi_get_reference_value(env, job->on_done, &callback) == napi_ok &&
+        callback != NULL) {
+        napi_value recv = undefined(env);
+        napi_value arg = number(env, status == napi_ok ? job->recovered : -1);
+        napi_call_function(env, recv, callback, 1, &arg, NULL);
+        /* Nothing may reach the host from here: an exception would be uncaught. */
+        bool pending = false;
+        if (napi_is_exception_pending(env, &pending) == napi_ok && pending) {
+            napi_value ignored = NULL;
+            napi_get_and_clear_last_exception(env, &ignored);
+        }
+    }
+    if (job->on_done != NULL) {
+        napi_delete_reference(env, job->on_done);
+        job->on_done = NULL;
+    }
+    napi_delete_async_work(env, job->work);
+    job->work = NULL;
+    /* Only now: the handle may have been collected while onDone ran (a GC in
+     * it), and its finalizer must then leave the job to this function. */
+    job->running = 0;
+    if (job->handle_gone) {
+        recovery_job_free(job);
+    }
+}
+
+static void finalize_recovery(napi_env env, void *data, void *hint) {
+    (void)env;
+    (void)hint;
+    recovery_job *job = (recovery_job *)data;
+    if (job->running) {
+        job->handle_gone = 1; /* freed by recovery_complete */
+    } else {
+        recovery_job_free(job);
+    }
+}
+
+/*
+ * fcRecoverStart(dir, onDone): runs fcRecover(dir) on a worker thread and then
+ * calls onDone(recovered) on this thread: the number of batch files written,
+ * or -1 when another recovery kept the lock (or the run did not happen). A handle for fcRecoverCancel, or null
+ * when the run could not be started (onDone is then never called).
+ */
+static napi_value js_recover_start(napi_env env, napi_callback_info info) {
+    napi_value argv[2];
+    napi_value result = NULL;
+    napi_get_null(env, &result);
+    napi_valuetype type = napi_undefined;
+    if (!args(env, info, 2, argv) || napi_typeof(env, argv[1], &type) != napi_ok || type != napi_function) {
+        return result;
+    }
+    recovery_job *job = calloc(1, sizeof(recovery_job));
+    if (job == NULL) {
+        return result;
+    }
+    if (!read_dir(env, argv[0], job->dir)) {
+        free(job);
+        return result;
+    }
+    fc_cancel_init(&job->cancel);
+    napi_value name = NULL;
+    napi_value handle = NULL;
+    if (napi_create_string_utf8(env, "flashcat.recover", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+        napi_create_reference(env, argv[1], 1, &job->on_done) != napi_ok) {
+        recovery_job_free(job);
+        return result;
+    }
+    if (napi_create_async_work(env, NULL, name, recovery_execute, recovery_complete, job, &job->work) != napi_ok) {
+        napi_delete_reference(env, job->on_done);
+        recovery_job_free(job);
+        return result;
+    }
+    if (napi_create_external(env, job, finalize_recovery, NULL, &handle) != napi_ok) {
+        napi_delete_async_work(env, job->work);
+        napi_delete_reference(env, job->on_done);
+        recovery_job_free(job);
+        return result;
+    }
+    /* From here the handle's finalizer owns the job unless it is running. */
+    if (napi_queue_async_work(env, job->work) != napi_ok) {
+        napi_delete_async_work(env, job->work);
+        job->work = NULL;
+        napi_delete_reference(env, job->on_done);
+        job->on_done = NULL;
+        return result;
+    }
+    job->running = 1;
+    return handle;
+}
+
+/*
+ * fcRecoverCancel(handle): from now on the run seals nothing more. Waits only
+ * for a segment it is sealing at this moment. onDone is still called.
+ */
+static napi_value js_recover_cancel(napi_env env, napi_callback_info info) {
+    napi_value argv[1];
+    void *data = NULL;
+    if (args(env, info, 1, argv) && napi_get_value_external(env, argv[0], &data) == napi_ok && data != NULL) {
+        fc_cancel_set(&((recovery_job *)data)->cancel);
+    }
+    return undefined(env);
+}
+
+/*
  * The names carry a prefix of their own: an app that obfuscates property names
  * compiles the SDK's ArkTS too, and must keep these (obfuscation-rules.txt is
  * passed on to it) without exempting common names of its own.
@@ -208,6 +359,8 @@ static napi_value init(napi_env env, napi_value exports) {
         {"fcClose", NULL, js_close, NULL, NULL, NULL, napi_default, NULL},
         {"fcRecover", NULL, js_recover, NULL, NULL, NULL, napi_default, NULL},
         {"fcDiscard", NULL, js_discard, NULL, NULL, NULL, napi_default, NULL},
+        {"fcRecoverStart", NULL, js_recover_start, NULL, NULL, NULL, napi_default, NULL},
+        {"fcRecoverCancel", NULL, js_recover_cancel, NULL, NULL, NULL, napi_default, NULL},
     };
     napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
     return exports;
