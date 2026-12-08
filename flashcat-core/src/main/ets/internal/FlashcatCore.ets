@@ -253,6 +253,9 @@ export class FlashcatCore implements SdkCore {
     if (this.features.has(feature.name)) {
       return; // already enabled — ignore the duplicate (avoids leaking a 2nd hook)
     }
+    if (!FilePersistenceStrategy.nativeLibraryLoaded()) {
+      return; // nothing could be stored: the feature is not started
+    }
     const persistence: FilePersistenceStrategy =
       new FilePersistenceStrategy(this.context, feature.name, this.configuration.batchSize);
     // Settle a pre-consent buffer left by an EARLIER launch. Without this, an
@@ -666,7 +669,7 @@ export class FlashcatCore implements SdkCore {
    * main process left under files/flashcat/. Runs only under persisted GRANTED.
    */
   private discoverUploadPipelines(): void {
-    if (this.consent !== TrackingConsent.GRANTED) {
+    if (this.consent !== TrackingConsent.GRANTED || !FilePersistenceStrategy.nativeLibraryLoaded()) {
       return;
     }
     try {

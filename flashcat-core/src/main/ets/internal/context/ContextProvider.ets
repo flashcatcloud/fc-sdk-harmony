@@ -48,6 +48,9 @@ export class ContextProvider {
   private batteryReadAtMs: number = Number.NEGATIVE_INFINITY;
   private readonly nowMs: () => number;
   private systemEvents: commonEventManager.CommonEventSubscriber | null = null;
+  // Set by stop(): a subscriber created after it is never subscribed, and a
+  // delivery already on its way changes nothing.
+  private stopped: boolean = false;
   /** The device as built by deviceNow(); dropped when a locale, time zone, power mode or battery reading changes. */
   private deviceCache: DeviceInfo | null = null;
   /** The last snapshot: handed out again while its device, user and network are still the current ones. */
@@ -117,6 +120,7 @@ export class ContextProvider {
 
   /** Tears down system subscriptions so a stopped core can be collected. */
   stop(): void {
+    this.stopped = true;
     if (this.netConnection !== null) {
       try {
         this.netConnection.unregister((_err) => {
@@ -142,16 +146,32 @@ export class ContextProvider {
   /**
    * Power saving, language and time zone changes. Each one re-reads its value;
    * the battery level is polled instead (its event fires far too often).
+   * The subscriber is created asynchronously, so initialization does not wait
+   * for the system; the values read at init stand until it is in place.
    */
   private subscribeSystemEvents(): void {
     try {
-      const subscriber: commonEventManager.CommonEventSubscriber = commonEventManager.createSubscriberSync({
+      commonEventManager.createSubscriber({
         events: [POWER_SAVE_MODE_CHANGED, LOCALE_CHANGED, TIMEZONE_CHANGED]
+      }).then((subscriber: commonEventManager.CommonEventSubscriber) => {
+        this.subscribe(subscriber);
+      }).catch((_e: Error) => {
+        // Not available: the values read at init stand.
       });
+    } catch (_e) {
+      // Not available: the values read at init stand.
+    }
+  }
+
+  private subscribe(subscriber: commonEventManager.CommonEventSubscriber): void {
+    if (this.stopped) {
+      return; // stopped while the subscriber was being created: never subscribed
+    }
+    try {
       commonEventManager.subscribe(subscriber, (err, data: commonEventManager.CommonEventData) => {
         // A system callback: nothing it does may raise in the host.
         try {
-          if (err !== undefined && err !== null && err.code !== 0) {
+          if (this.stopped || (err !== undefined && err !== null && err.code !== 0)) {
             return;
           }
           this.onSystemEvent(data.event);

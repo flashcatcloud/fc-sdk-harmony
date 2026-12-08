@@ -48,7 +48,7 @@ const power = {
 // Subscribers record their events and callback; `deliver` fires every live one that listens.
 const commonEventManager = {
   subscribers: [],
-  createSubscriberSync: (info) => ({ events: info.events, callback: null }),
+  createSubscriber: (info) => Promise.resolve({ events: info.events, callback: null }),
   subscribe: (subscriber, callback) => {
     subscriber.callback = callback;
     commonEventManager.subscribers.push(subscriber);

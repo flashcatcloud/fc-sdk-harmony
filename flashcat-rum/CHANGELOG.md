@@ -69,6 +69,15 @@
   A timing with an empty (or blank) name, called with no view open, or after
   the view stopped, is ignored and
   starts no session; the next view starts with no timings.
+- `RumMonitor` has six new methods: `addViewAttributes`,
+  `removeViewAttributes`, `addTiming`, `startFeatureOperation`,
+  `succeedFeatureOperation` and `failFeatureOperation`. An app that implements
+  or mocks `RumMonitor` must add them.
+- The obfuscation rules the package passes to apps keep the names of every
+  `RumMonitor` method: `addViewLoadingTime`, `reportAppFullyDisplayed`,
+  `setForcedSession`, `getRemoteConfig` and the three feature operation
+  methods were missing, so an app that obfuscates property names could break
+  calls to them.
 
 ## 0.8.2
 
