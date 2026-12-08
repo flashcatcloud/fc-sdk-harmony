@@ -315,7 +315,7 @@ export default function eventAssemblyTests(): void {
     });
 
     it('deviceAndNetworkChangesReachTheVeryNextEvent', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
-      (): void => {
+      async (): Promise<void> => {
         const handlers: Map<string, NetHandler> = new Map<string, NetHandler>();
         const realCreate: Object = netKit['createNetConnection'];
         netKit['createNetConnection'] = (): Object => ({
@@ -328,6 +328,8 @@ export default function eventAssemblyTests(): void {
         const r: Rig = rig();
         netKit['createNetConnection'] = realCreate;
         const languages: Object = i18nKit['languages'];
+        // The system-event subscription is set up asynchronously.
+        await new Promise<void>((resolve: () => void) => setTimeout(resolve, 0));
         try {
           r.monitor.startView('home', 'Home');
           r.monitor.addAction(RumActionType.TAP, 'a');
