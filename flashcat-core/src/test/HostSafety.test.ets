@@ -22,6 +22,10 @@ function delay(ms: number): Promise<void> {
 /** Storage whose first read throws (a transient file-system failure), then is empty. */
 class FlakyPersistence implements UploadPersistence {
   reads: number = 0;
+  recovery(): Promise<void> | null {
+    return null;
+  }
+
   readNextBatch(): Batch | null {
     this.reads += 1;
     if (this.reads === 1) {
@@ -37,6 +41,10 @@ class FlakyPersistence implements UploadPersistence {
 class OneBatchPersistence implements UploadPersistence {
   private given: boolean = false;
   readonly restored: string[] = [];
+  recovery(): Promise<void> | null {
+    return null;
+  }
+
   readNextBatch(): Batch | null {
     if (this.given) {
       return null;
@@ -59,6 +67,10 @@ class ThrowingUploader implements BatchUploader {
 /** Always has a batch to hand out. */
 class EndlessBatches implements UploadPersistence {
   private seq: number = 0;
+  recovery(): Promise<void> | null {
+    return null;
+  }
+
   readNextBatch(): Batch | null {
     this.seq += 1;
     return { batchId: `b-${this.seq}`, data: '{}', eventCount: 1 } as Object as Batch;

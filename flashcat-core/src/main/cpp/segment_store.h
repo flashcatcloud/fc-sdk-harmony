@@ -31,6 +31,7 @@
 #ifndef FLASHCAT_SEGMENT_STORE_H
 #define FLASHCAT_SEGMENT_STORE_H
 
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -108,6 +109,31 @@ void fc_close(fc_store *store, int seal);
  * process holds, nor one written by another format version.
  */
 int fc_recover(const char *dir);
+
+/*
+ * Lets a thread stop a recovery running on another one (fc_recover_cancellable).
+ * Initialize with fc_cancel_init, release with fc_cancel_destroy.
+ */
+typedef struct {
+    pthread_mutex_t mu; /* held by the recovery while it seals a segment */
+    int cancelled;      /* atomic */
+} fc_cancel;
+
+void fc_cancel_init(fc_cancel *cancel);
+void fc_cancel_destroy(fc_cancel *cancel);
+
+/*
+ * Stops the recovery: once this returns, it seals nothing more. Waits for the
+ * one segment it may be sealing at that moment, nothing else.
+ */
+void fc_cancel_set(fc_cancel *cancel);
+
+/*
+ * fc_recover, which seals nothing more once `cancel` is set (it may be NULL):
+ * what it has not sealed by then stays on disk. Returns -1 instead of 0 when
+ * another recovery holds the lock.
+ */
+int fc_recover_cancellable(const char *dir, fc_cancel *cancel);
 
 /*
  * Deletes the segments in `dir` that no process owns, without reading them:

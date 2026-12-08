@@ -863,8 +863,56 @@ static fc_recover_result recover_one(const char *dir, const char *name) {
     return RECOVER_SEALED;
 }
 
+void fc_cancel_init(fc_cancel *cancel) {
+    pthread_mutex_init(&cancel->mu, NULL);
+    cancel->cancelled = 0;
+}
+
+void fc_cancel_destroy(fc_cancel *cancel) { pthread_mutex_destroy(&cancel->mu); }
+
+void fc_cancel_set(fc_cancel *cancel) {
+    /* Set before the mutex is waited for: the recovery, which takes it again
+     * right after each segment, sees it then and stops (a mutex is not fair,
+     * so waiting first could wait for the whole recovery). */
+    __atomic_store_n(&cancel->cancelled, 1, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&cancel->mu); /* a segment being sealed is finished */
+    pthread_mutex_unlock(&cancel->mu);
+}
+
+/* Whether the recovery may go on; if so, holds cancel->mu until recovery_step_done. */
+static int recovery_step_begin(fc_cancel *cancel) {
+    if (cancel == NULL) {
+        return 1;
+    }
+    pthread_mutex_lock(&cancel->mu);
+    if (__atomic_load_n(&cancel->cancelled, __ATOMIC_SEQ_CST)) {
+        pthread_mutex_unlock(&cancel->mu);
+        return 0;
+    }
+    return 1;
+}
+
+static void recovery_step_done(fc_cancel *cancel) {
+    if (cancel != NULL) {
+        pthread_mutex_unlock(&cancel->mu);
+    }
+}
+
+static int recovery_cancelled(fc_cancel *cancel) {
+    if (!recovery_step_begin(cancel)) {
+        return 1;
+    }
+    recovery_step_done(cancel);
+    return 0;
+}
+
 int fc_recover(const char *dir) {
-    if (strlen(dir) + 64 >= FC_PATH_MAX) {
+    int recovered = fc_recover_cancellable(dir, NULL);
+    return recovered > 0 ? recovered : 0;
+}
+
+int fc_recover_cancellable(const char *dir, fc_cancel *cancel) {
+    if (strlen(dir) + 64 >= FC_PATH_MAX || recovery_cancelled(cancel)) {
         return 0;
     }
     /*
@@ -886,9 +934,13 @@ int fc_recover(const char *dir) {
     while (!locked && errno == EINTR) {
         locked = flock(lock_fd, LOCK_EX | LOCK_NB) == 0;
     }
+    if (!locked) {
+        close(lock_fd);
+        return -1;
+    }
     int recovered = 0;
     size_t count = 0;
-    char **names = locked ? list_segments(dir, &count) : NULL;
+    char **names = list_segments(dir, &count);
     fc_orphan *orphans = count > 0 ? calloc(count, sizeof(fc_orphan)) : NULL;
     if (orphans != NULL) {
         for (size_t i = 0; i < count; i++) {
@@ -902,7 +954,13 @@ int fc_recover(const char *dir) {
          * so that a newer batch is never there before an older one.
          */
         for (size_t i = 0; i < count; i++) {
+            /* Checked under cancel->mu, held while the segment is sealed: once
+             * fc_cancel_set returns, no batch file is written any more. */
+            if (!recovery_step_begin(cancel)) {
+                break;
+            }
             fc_recover_result r = recover_one(dir, orphans[i].name);
+            recovery_step_done(cancel);
             if (r == RECOVER_STOP) {
                 break;
             }
