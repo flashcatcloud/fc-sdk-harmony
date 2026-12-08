@@ -42,6 +42,11 @@ const RECOVER_LOCK_FILE: string = 'recover.lock';
 // Without a cap an app that stays PENDING keeps pre-consent data without limit
 // (keep-alive alone is ~240 KB/h). Past it the oldest pending batches go.
 export const MAX_PENDING_BYTES: number = 4 * 1024 * 1024;
+// Runs of the pending directory's recovery that find its lock kept before the
+// recovery is given up on, each having waited for it ~200 ms (FC_LOCK_RETRIES,
+// napi_init.c). A process frozen while it recovers keeps it for as long as it
+// is frozen; uploads and the migration wait for the recovery meanwhile.
+const PENDING_RECOVERY_ATTEMPTS: number = 3;
 
 export interface Batch {
   batchId: string;   // the file name
@@ -180,8 +185,10 @@ export class FilePersistenceStrategy implements UploadPersistence {
   // Recoveries in flight, of rootDir and of pendingDir.
   private recovering: Recovery | null = null;
   private pendingRecovering: Recovery | null = null;
-  // A recovery of pendingDir has completed in this instance.
+  // A recovery of pendingDir has completed, or was given up on, in this instance.
   private pendingRecovered: boolean = false;
+  // Runs of the pending directory's recovery under way so far.
+  private pendingAttempts: number = 0;
   // GRANTED, and the pre-consent data waits for its recovery before it
   // migrates: until then events are written after it, to the pending store.
   private migrationDue: boolean = false;
@@ -244,12 +251,22 @@ export class FilePersistenceStrategy implements UploadPersistence {
         return; // cancelled by a wipe or close
       }
       this.pendingRecovering = null;
+      if (sealed < 0 && this.pendingAttempts < PENDING_RECOVERY_ATTEMPTS) {
+        // Another recovery of it kept the lock: usually one of this process
+        // that is ending (a cancelled one). Look again rather than migrate
+        // past segments not sealed yet.
+        this.pendingAttempts += 1;
+        this.pendingRecovering = this.recoverInBackground(this.pendingDir, true);
+        if (this.pendingRecovering !== null) {
+          return;
+        }
+      }
       if (sealed < 0) {
-        // Another recovery of it kept the lock: only one of this process can
-        // (the upload extension never recovers it), and it is ending. Look
-        // again rather than migrate past segments not sealed yet.
-        this.recoverPending();
-        return;
+        // Still kept (another process holds it, frozen mid-recovery), or no
+        // run could be started: given up on, as a recovery of rootDir is.
+        // What it would have sealed stays in the directory, which is then
+        // not removed, for the next launch; uploads and the migration go on.
+        FlashcatLog.e(`persist: the recovery of ${this.pendingDir} is left for the next launch`);
       }
       this.pendingRecovered = true;
       if (this.migrationDue) {
@@ -508,6 +525,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
   /** Starts the recovery of the pending directory, unless one is running. */
   private recoverPending(): void {
     if (this.pendingRecovering === null && !this.closed) {
+      this.pendingAttempts = 1;
       this.pendingRecovering = this.recoverInBackground(this.pendingDir, true);
     }
   }
@@ -518,12 +536,14 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * Its absence is what lets the next launch skip migratePending's work.
    *
    * The lock file is deleted first, then the empty directory: no recursive
-   * delete is relied on. Deleting the lock is safe here: only this process
-   * recovers the pending directory (the upload extension never does), and no
-   * recovery of it is running — this runs after it completed, with the
-   * synchronous one above already done. When the directory cannot be removed
-   * (a file appeared in it meanwhile) it stays, without its lock file, which
-   * the next recovery creates again; the next grant looks again.
+   * delete is relied on. Deleting the lock is safe here: the upload extension
+   * never recovers the pending directory, and no recovery of this process is
+   * running — this runs after it completed (or was given up on), with the
+   * synchronous one above already done. Another process's, which kept the
+   * lock, has nothing to seal in a directory holding nothing else. When the
+   * directory cannot be removed (a file appeared in it meanwhile) it stays,
+   * without its lock file, which the next recovery creates again; the next
+   * grant looks again.
    */
   private removePendingDirIfEmpty(): void {
     try {

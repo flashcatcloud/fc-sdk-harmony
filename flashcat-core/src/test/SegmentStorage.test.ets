@@ -155,6 +155,34 @@ function writeBatch(dir: string, createdMs: number, seq: number, marker: string,
   fs.closeSync(file);
 }
 
+/**
+ * Runs `body` while every recovery of a pre-consent directory reports its lock
+ * kept by another process (one frozen while it recovers) and leaves the
+ * directory as it is; returns how many of them were started.
+ */
+async function withPendingLockKept(body: () => Promise<void>): Promise<number> {
+  const native: Record<string, Object> = storage as Object as Record<string, Object>;
+  const start: (dir: string, onDone: (recovered: number) => void) => Object | null = storage.fcRecoverStart;
+  const idleDir: string = scratchDir();
+  fs.mkdirSync(idleDir, true);
+  let starts: number = 0;
+  native['fcRecoverStart'] = (dir: string, onDone: (recovered: number) => void): Object | null => {
+    if (!dir.endsWith('/pending')) {
+      return start(dir, onDone);
+    }
+    starts += 1;
+    // A real run on a worker thread, of an empty directory: it reports back
+    // on a later turn, as a run that found the lock kept does.
+    return start(idleDir, (_recovered: number) => onDone(-1));
+  };
+  try {
+    await body();
+  } finally {
+    native['fcRecoverStart'] = start;
+  }
+  return starts;
+}
+
 export default function segmentStorageTests(): void {
   describe('SegmentStorage', (): void => {
     afterAll((): void => {
@@ -754,6 +782,60 @@ export default function segmentStorageTests(): void {
         expect(counters['rmdirSyncNotEmpty'] - notEmpty).assertEqual(0);
         expect((await drainMarkers(persistence)).join(',')).assertEqual('pending');
       });
+    it('aPreConsentDirectoryWhoseLockAnotherProcessKeepsDoesNotStopTheUploads',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Enabled under GRANTED with pre-consent data an earlier launch left,
+        // while another process keeps the lock of its recovery. The recovery
+        // is given up on after a few attempts, as that of the feature
+        // directory is: the drain goes on, and the pre-consent data migrates
+        // after what was written before it and before what was written since.
+        const context: common.Context = fakeContext();
+        const pendingDir: string = `${rumDir(context)}/pending`;
+        writeBatch(pendingDir, Date.now() - 6000, 1, 'pre', 200);
+        writeDeadSegment(rumDir(context), 'seg-dead.seg', Date.now() - 5000, [event('dead')]);
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        const uploader: RecordingUploader = new RecordingUploader();
+        let gaveUp: boolean = false;
+        const starts: number = await withPendingLockKept(async (): Promise<void> => {
+          persistence.migratePending(); // registration: waits for the recovery of the pre-consent directory
+          persistence.write(event('g0'));
+          persistence.write(event('g1'), true);
+          gaveUp = await waitFor(() => persistence.recovery() === null);
+          if (gaveUp) { // a drain would wait for ever otherwise
+            await new UploadScheduler(persistence, uploader, 60000).flushForWork(10);
+          }
+        });
+
+        expect(gaveUp).assertTrue();
+        expect(starts).assertEqual(3);
+        expect(uploader.markers.join(',')).assertEqual('dead,pre,g0,g1');
+        expect(fs.accessSync(pendingDir)).assertFalse();
+        persistence.close();
+      });
+
+    it('aPreConsentRecoveryGivenUpOnMigratesNothingBeforeTheGrant',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Consent PENDING, the lock kept by another process: giving the
+        // recovery up ends the wait, not the wait for consent.
+        const context: common.Context = fakeContext();
+        writeBatch(`${rumDir(context)}/pending`, Date.now() - 6000, 1, 'pre', 200);
+        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
+        let gaveUp: boolean = false;
+        const starts: number = await withPendingLockKept(async (): Promise<void> => {
+          persistence.writePending(event('p0')); // opens the pre-consent store and starts its recovery
+          gaveUp = await waitFor(() => persistence.recovery() === null);
+        });
+        expect(gaveUp).assertTrue();
+        expect(starts).assertEqual(3);
+        expect((await drainMarkers(persistence)).join(',')).assertEqual('');
+
+        persistence.migratePending();
+        persistence.write(event('g0'));
+        persistence.rollActive();
+        expect((await drainMarkers(persistence)).join(',')).assertEqual('pre,p0,g0');
+        persistence.close();
+      });
+
     it('aDrainClaimsNothingWhileARecoveryRunsAndTheSchedulerWaitsForIt',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         // The recovery started by the constructor reports back on a later
