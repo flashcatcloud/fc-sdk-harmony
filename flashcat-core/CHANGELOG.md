@@ -5,7 +5,8 @@
 - Events are stored in memory-mapped files by a native library that ships in
   the package (`libflashcat_storage.so`, arm64-v8a and x86_64); apps configure
   nothing. Recording an event copies it into the mapping: no file is opened,
-  written or closed per event, and no timer runs on the main thread. A stored
+  written or closed per event, and recording arms no timer on the main thread
+  (the upload scheduler's timer still runs there, as before). A stored
   event survives the process: the app being killed in the foreground or the
   background, a native crash or a freeze loses nothing stored before it (a
   power loss or a kernel crash still can). Events left behind by a process
@@ -22,9 +23,9 @@
   events nor closes a batch early: a batch's age is measured on a clock the
   user cannot set. Batch file names do follow the device clock, so batches
   written by an earlier launch before the clock was set back upload after the
-  ones written since. The 4 MB quota (and
-  the pre-consent one) is kept while uploads are paused or the device is
-  offline, not only when a batch is uploaded.
+  ones written since. The 4 MB quota (and the pre-consent one) is kept while
+  uploads are paused or the device is offline, not only when a batch is
+  uploaded.
 - Stopping the SDK writes out what was recorded and releases the storage
   (its background thread, the file reserved in advance and the file locks):
   an SDK initialized again in the same process uploads everything the stopped
@@ -41,10 +42,15 @@
   arrives last, so a batch overtaken by a later one would overwrite the newer
   view state. Between the app and the upload extension, uploading at the
   same time, arrival order is not guaranteed.
-- An error or a crash no longer writes its batch out on the thread that
-  records it: the event is stored at once, and its batch is written out by the
-  upload it triggers, which follows right away. A burst of errors shares one
-  batch instead of taking one each.
+- An error or a crash no longer writes its batch out in the call that records
+  it: the event is stored at once, and its batch is written out by the upload
+  pass it triggers, which is scheduled right away and also runs on the main
+  thread. A burst of errors shares one batch instead of taking one each.
+- Note, unchanged from earlier versions: when the app is killed while a batch
+  is being uploaded, a later launch (or the upload extension) sends that batch
+  again once 10 minutes have passed since the interrupted upload started, so
+  up to about 10 minutes after the next launch. If the interrupted request had
+  reached the intake, the intake receives the batch twice.
 - Events collected while consent was pending upload after the events written
   before consent became pending and before the events written after the
   grant. They are stored like any other event, so they survive the process
@@ -72,11 +78,12 @@
   warning.
 - `Flashcat.clearAllData(instanceName?)`, as Android's `Datadog.clearAllData`:
   deletes all data collected and not uploaded yet — every feature's batches
-  (including one being uploaded), the events buffered while consent is pending,
-  the crashes waiting to be reported on the next launch, and the RUM view
-  snapshot. The SDK is not stopped: uploads, the tracking consent and the
-  current RUM session carry on, and events recorded afterwards are kept and
-  uploaded as usual. Events RUM still holds queued are written first, so they
+  (the file of one being uploaded too, but a request already sent for it is
+  not cancelled: it completes, and is not retried if it fails), the events
+  buffered while consent is pending, the crashes waiting to be reported on the
+  next launch, and the RUM view snapshot. The SDK is not stopped: uploads, the
+  tracking consent and the current RUM session carry on, and events recorded
+  afterwards are kept and uploaded as usual. Events RUM still holds queued are written first, so they
   are deleted too. Ignored in the deferred-upload process.
 - `clearAllData` also deletes the stored anonymous device id (`usr.anonymous_id`),
   as Android does: devices are counted as new after `clearAllData`. As on
@@ -85,6 +92,8 @@
   consent granted later in the same process does not store the cleared id again.
 - Kept: the consent record, the remote configuration cache and the crash
   de-duplication and crash-loop records (hashes and timestamps only).
+- `SdkCore` has one new method, `addUserProperties`. An app or library that
+  implements or mocks `SdkCore` must add it.
 - `setUserInfo` keeps a copy of the user it is given, as Android does:
   changing the record (or its `extraInfo`) after the call no longer changes
   later events. Call `setUserInfo` or `addUserProperties` again instead.

@@ -25,6 +25,13 @@ const config = new ConfigurationBuilder('<client-token>', 'prod')
 Flashcat.initialize(context, config, TrackingConsent.GRANTED);
 ```
 
+Pass the context of the module the SDK runs in: the `AbilityStage` or
+`UIAbility` context (or `this.context` of an extension declared in that module),
+not `getApplicationContext()`. The SDK stores events under that context's
+`filesDir` and the consent record in that context's preferences, so the main
+process and the upload extension (see [Deferred upload](#deferred-upload-optional-background-delivery))
+must use contexts of the same module to share them.
+
 ## Permissions
 
 Declare in your app's `module.json5` (`requestPermissions`):
@@ -127,6 +134,15 @@ export default class UploadExtAbility extends WorkSchedulerExtensionAbility {
   onWorkStop(_work: workScheduler.WorkInfo): void {}
 }
 ```
+
+Both processes must initialize with a context of the same module: the main
+process with its `AbilityStage` or `UIAbility` context, the extension with its
+own `this.context`, the extension being declared in that module. Do not pass
+`getApplicationContext()` in either. The SDK keeps events under the context's
+`filesDir` and the consent record in the context's preferences; with contexts
+of different modules (or the application context on one side), the extension
+sees neither the app's events nor its consent, and deferred upload silently
+uploads nothing.
 
 The persisted job is registered only while consent is GRANTED and is cancelled
 on revocation and on SDK stop.
