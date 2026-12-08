@@ -13,7 +13,8 @@
  *      disk;
  *   3. redirects @kit.* / @ohos* / @flashcatcloud/core imports to runtime
  *      shims (node:fs-backed fileIo, node:zlib-backed compression, in-memory
- *      preferences) and libflashcat_storage.so to the addon, so
+ *      preferences) and libflashcat_storage.so to the addon (through a shim
+ *      that can make it read as missing), so
  *      persistence/compression logic runs for real;
  *   4. executes each test file's default export with a hypium-compatible
  *      harness and exits non-zero on any failure.
@@ -191,7 +192,7 @@ const SHIM_MAP = {
   '@kit.PerformanceAnalysisKit': path.join(shimDir, 'kit-performance.js'),
   '@kit.RemoteCommunicationKit': path.join(shimDir, 'kit-rcp.js'),
   '@ohos.app.ability.appRecovery': path.join(shimDir, 'app-recovery.js'),
-  'libflashcat_storage.so': addonPath,
+  'libflashcat_storage.so': path.join(shimDir, 'native-storage.js'),
   '@flashcatcloud/core': path.join(outRoot, 'flashcat-core', 'Index.js'),
   '@flashcatcloud/trace': path.join(outRoot, 'flashcat-trace', 'Index.js')
 };
@@ -201,6 +202,8 @@ Module._resolveFilename = function patched(request, ...rest) {
   }
   return originalResolve.call(this, request, ...rest);
 };
+
+process.env.FLASHCAT_TEST_STORAGE_ADDON = addonPath;
 
 // Isolated working dir for the node:fs-backed fileIo shim.
 process.env.FLASHCAT_TEST_FS_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'flashcat-unit-'));

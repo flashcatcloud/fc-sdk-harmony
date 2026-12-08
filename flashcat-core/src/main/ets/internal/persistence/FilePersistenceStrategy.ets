@@ -92,6 +92,28 @@ export interface UploadPersistence {
  * consent dirs.
  */
 export class FilePersistenceStrategy implements UploadPersistence {
+  // The missing native library is reported once per process, not per feature.
+  private static nativeLibraryReported: boolean = false;
+
+  /**
+   * Whether libflashcat_storage.so was loaded. When the HAP leaves it out (an
+   * ABI filter, a packaging rule) the import is undefined and every storage
+   * call would throw: callers check this first and start nothing. The first
+   * miss is logged whatever the log level, since the SDK then records nothing.
+   */
+  static nativeLibraryLoaded(): boolean {
+    if (storage !== undefined && storage !== null && typeof storage.fcOpen === 'function') {
+      return true;
+    }
+    if (!FilePersistenceStrategy.nativeLibraryReported) {
+      FilePersistenceStrategy.nativeLibraryReported = true;
+      FlashcatLog.usage('the native storage library libflashcat_storage.so could not be loaded: the SDK records ' +
+        'nothing. It ships inside @flashcatcloud/core for arm64-v8a and x86_64; check that the app packages it ' +
+        'for the device\'s ABI (the HAP\'s ABI filters in build-profile.json5).');
+    }
+    return false;
+  }
+
   private readonly rootDir: string;
   private readonly pendingDir: string;
   /** Roll window for the segment being written; see Configuration.batchSize. */

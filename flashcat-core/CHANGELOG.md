@@ -13,6 +13,9 @@
   that died are uploaded by the next launch or by the upload extension, before
   anything written after them. A crash record no longer waits for the events
   before it to be written out.
+- When the app is packaged without that library (an ABI filter that leaves
+  out the device's ABI, for example), the SDK says so in one error log, even
+  without verbose logging, and records nothing; the upload extension too.
 - Each batch is a 512 KB file reserved on disk in advance by a background
   thread, so starting a new batch does not stall the main thread. Each feature
   keeps up to two of them (about 1 MB) besides its 4 MB quota. On a full disk
