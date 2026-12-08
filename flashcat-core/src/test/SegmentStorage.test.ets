@@ -418,16 +418,32 @@ export default function segmentStorageTests(): void {
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         // Uploads backing off or a device offline: no drain runs, the writes
         // themselves evict the oldest batches. 12 MB written, 4 MB quota.
+        // A write's quota pass counts the batches sealed so far; segments the
+        // store's background thread is still sealing are counted by the next
+        // one, so the bound is checked right after a pass that saw them all.
         const context: common.Context = fakeContext();
+        const pendingDir: string = `${rumDir(context)}/pending`;
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         for (let i: number = 0; i < 12 * 1024; i++) {
           persistence.write(event(`e${i}`, 1000));
           persistence.writePending(event(`p${i}`, 1000));
         }
         const segment: number = MAX_EVENT_BYTES;
-        expect(batchBytes(rumDir(context)) <= MAX_TOTAL_BYTES + segment).assertTrue();
-        expect(batchBytes(`${rumDir(context)}/pending`) <= MAX_PENDING_BYTES + segment).assertTrue();
-        expect(batchBytes(rumDir(context)) > MAX_TOTAL_BYTES - 2 * segment).assertTrue(); // the newest are kept
+        const largest: string = event('last', segment - event('last').length - 1);
+        // Main store: everything sealed here, then one event of a segment's
+        // size starts a new segment and a quota pass.
+        persistence.rollActive();
+        expect(persistence.write(largest)).assertTrue();
+        expect(batchBytes(rumDir(context)) <= MAX_TOTAL_BYTES).assertTrue();
+        expect(batchBytes(rumDir(context)) > MAX_TOTAL_BYTES - segment).assertTrue(); // the newest are kept
+        // Pre-consent store: once nothing is queued (the segment being written
+        // and its spare are left), the same event rolls at most that segment
+        // before the pass.
+        expect(await waitFor(() => segmentFiles(pendingDir).length === 2)).assertTrue();
+        expect(persistence.writePending(largest)).assertTrue();
+        expect(await waitFor(() => segmentFiles(pendingDir).length === 2)).assertTrue();
+        expect(batchBytes(pendingDir) <= MAX_PENDING_BYTES + segment).assertTrue();
+        expect(batchBytes(pendingDir) > MAX_PENDING_BYTES - segment).assertTrue();
         persistence.close();
       });
 
