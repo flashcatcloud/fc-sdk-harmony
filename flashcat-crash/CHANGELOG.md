@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - The thread budget of a crash counts UTF-8 bytes with the runtime's native
   `buffer.byteLength`. A surrogate pair now counts its real 4 bytes instead of

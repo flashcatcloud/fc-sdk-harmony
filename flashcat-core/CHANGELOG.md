@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - Events are stored in memory-mapped files by a native library that ships in
   the package (`libflashcat_storage.so`, arm64-v8a and x86_64); apps configure
