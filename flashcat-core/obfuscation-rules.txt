@@ -38,3 +38,5 @@
   fcClose
   fcRecover
   fcDiscard
+  fcRecoverStart
+  fcRecoverCancel

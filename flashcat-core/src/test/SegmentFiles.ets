@@ -1,4 +1,5 @@
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { FilePersistenceStrategy } from '../main/ets/internal/persistence/FilePersistenceStrategy';
 
 /**
  * The events in the segment files of `dir` — written, not sealed into a batch
@@ -49,7 +50,7 @@ export function segmentFiles(dir: string): string[] {
  */
 export function writeDeadSegment(dir: string, name: string, createdMs: number, lines: string[]): void {
   const payload: string = lines.map((l: string) => `${l}\n`).join('');
-  const capacity: number = 4096;
+  const capacity: number = Math.max(4096, payload.length);
   const bytes: ArrayBuffer = new ArrayBuffer(64 + capacity);
   const view: DataView = new DataView(bytes);
   view.setUint32(0, 0x31534346, true); // magic
@@ -69,4 +70,30 @@ export function writeDeadSegment(dir: string, name: string, createdMs: number, l
   } finally {
     fs.closeSync(file);
   }
+}
+
+/**
+ * Lets the recoveries `persistence` runs on worker threads finish, and what
+ * waits for them (a pre-consent migration) run: what a drain awaits first.
+ */
+export async function recoveriesDone(persistence: FilePersistenceStrategy): Promise<void> {
+  for (let r: Promise<void> | null = persistence.recovery(); r !== null; r = persistence.recovery()) {
+    await r;
+  }
+}
+
+export function delay(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => setTimeout(resolve, ms));
+}
+
+/** Waits until `condition` holds, polling; false when it still does not after `timeoutMs`. */
+export async function waitFor(condition: () => boolean, timeoutMs: number = 2000): Promise<boolean> {
+  const until: number = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > until) {
+      return false;
+    }
+    await new Promise<void>((resolve: () => void) => setTimeout(resolve, 2));
+  }
+  return true;
 }

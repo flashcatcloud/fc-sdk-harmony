@@ -4,6 +4,7 @@ import { Configuration, ConfigurationBuilder } from '../main/ets/config/Configur
 import { BatchProcessingLevel, BatchSize, UploadFrequency } from '../main/ets/config/Batching';
 import { Batch, FilePersistenceStrategy, UploadPersistence } from '../main/ets/internal/persistence/FilePersistenceStrategy';
 import { UploadScheduler } from '../main/ets/internal/upload/UploadScheduler';
+import { recoveriesDone } from './SegmentFiles';
 import { BatchUploader, UploadStatus } from '../main/ets/internal/upload/DataUploader';
 
 let dirSeq: number = 0;
@@ -45,6 +46,13 @@ class QueuePersistence implements UploadPersistence {
       this.batches.push(new TestBatch(`batch-${i}.ndjson.uploading`));
     }
   }
+
+  recovery(): Promise<void> | null {
+
+    return null;
+
+  }
+
 
   readNextBatch(): Batch | null {
     if (this.index >= this.batches.length) {
@@ -100,6 +108,13 @@ class CountingUploader implements BatchUploader {
 class EndlessPersistence implements UploadPersistence {
   private seq: number = 0;
   readonly deleted: Array<string> = [];
+
+  recovery(): Promise<void> | null {
+
+    return null;
+
+  }
+
 
   readNextBatch(): Batch | null {
     this.seq += 1;
@@ -167,12 +182,13 @@ export default function uploadThrottleTests(): void {
           new FilePersistenceStrategy(fakeContext(), 'rum', 1);
         persistence.write('{"type":"view","date":1}', false);
         await delay(5);
+        await recoveriesDone(persistence);
 
         expect(persistence.readNextBatch() !== null).assertTrue();
       });
 
     it('aBatchSealedByAnotherProcessIsClaimedAtOnce',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         // Two processes, two independently built Configurations. A sealed batch
         // is complete — no process appends to it — so a reader on any window
         // may claim it as soon as it exists; the segment its writer is still
@@ -180,6 +196,7 @@ export default function uploadThrottleTests(): void {
         const ctx: common.Context = fakeContext();
         const writer: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum', BatchSize.LARGE);
         const reader: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum', BatchSize.SMALL);
+        await recoveriesDone(reader);
         writer.write('{"type":"view","date":1}', false);
         expect(reader.readNextBatch()).assertNull();
 
@@ -196,6 +213,7 @@ export default function uploadThrottleTests(): void {
           new FilePersistenceStrategy(fakeContext(), 'rum');
         persistence.write('{"type":"view","date":1}', false);
         await delay(30);
+        await recoveriesDone(persistence);
 
         expect(persistence.readNextBatch()).assertNull();
       });

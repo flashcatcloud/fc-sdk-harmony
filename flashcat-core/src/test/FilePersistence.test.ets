@@ -2,6 +2,7 @@ import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { FilePersistenceStrategy, Batch } from '../main/ets/internal/persistence/FilePersistenceStrategy';
+import { recoveriesDone } from './SegmentFiles';
 
 let dirSeq: number = 0;
 
@@ -16,7 +17,8 @@ function eventLine(dateMs: number, marker: string): string {
   return `{"type":"view","date":${dateMs},"marker":"${marker}"}`;
 }
 
-function readAllBatches(persistence: FilePersistenceStrategy): string {
+async function readAllBatches(persistence: FilePersistenceStrategy): Promise<string> {
+  await recoveriesDone(persistence);
   let all: string = '';
   for (let i: number = 0; i < 50; i++) {
     const batch: Batch | null = persistence.readNextBatch();
@@ -47,7 +49,7 @@ function batchCount(context: common.Context): number {
 export default function filePersistenceTests(): void {
   describe('FilePersistence', (): void => {
     it('migrationDropsEventsOlderThanRetentionWindow',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(fakeContext(), 'rum');
         const staleMs: number = Date.now() - 30 * 60 * 60 * 1000; // 30 h old
@@ -57,14 +59,14 @@ export default function filePersistenceTests(): void {
         expect(persistence.writePending(eventLine(freshMs, 'fresh'))).assertTrue();
         persistence.migratePending();
 
-        const uploaded: string = readAllBatches(persistence);
+        const uploaded: string = await readAllBatches(persistence);
         // The intake silently discards >24 h events — migrating them is waste.
         expect(uploaded.indexOf('stale')).assertEqual(-1);
         expect(uploaded.indexOf('fresh') >= 0).assertTrue();
       });
 
     it('fullPendingBufferEvictsTheOldestNotNewWrites',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(fakeContext(), 'rum');
         // ~1 KB per line; the 4 MB cap needs ~4100 lines to trip.
@@ -74,14 +76,14 @@ export default function filePersistenceTests(): void {
           persistence.writePending(`{"type":"view","date":${Date.now()},"seq":${i},"pad":"${filler}"}`);
         }
         persistence.migratePending();
-        const uploaded: string = readAllBatches(persistence);
+        const uploaded: string = await readAllBatches(persistence);
         // The NEWEST write must have survived; the very first must be gone.
         expect(uploaded.indexOf(`"seq":${total - 1},`) >= 0).assertTrue();
         expect(uploaded.indexOf('"seq":0,')).assertEqual(-1);
       });
 
     it('wipeAllRemovesCollectedBatchesAndPending',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const ctx: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum');
         writeBatch(persistence, eventLine(Date.now(), 'collected'));
@@ -89,13 +91,15 @@ export default function filePersistenceTests(): void {
 
         persistence.wipeAll();
 
+        await recoveriesDone(persistence);
         expect(persistence.readNextBatch()).assertNull();
         persistence.migratePending();
+        await recoveriesDone(persistence);
         expect(persistence.readNextBatch()).assertNull();
       });
 
     it('tornTrailingLineIsDroppedNotShipped',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const ctx: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum');
         writeBatch(persistence, eventLine(Date.now(), 'good'));
@@ -109,6 +113,7 @@ export default function filePersistenceTests(): void {
         fs.writeSync(file.fd, '{"type":"view","date":123,"torn');
         fs.closeSync(file);
 
+        await recoveriesDone(persistence);
         const batch: Batch | null = persistence.readNextBatch();
         expect(batch !== null).assertTrue();
         if (batch !== null) {
@@ -130,14 +135,14 @@ export default function filePersistenceTests(): void {
       });
 
     it('theByteQuotaStillEvictsTheOldestBatches',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const context: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         const big: string = 'x'.repeat(400 * 1024);
         for (let i: number = 0; i < 14; i++) { // ~5.6 MB written, quota 4 MB
           writeBatch(persistence, `{"marker":"m${i}","pad":"${big}"}`);
         }
-        const kept: string = readAllBatches(persistence);
+        const kept: string = await readAllBatches(persistence);
         expect(kept.indexOf('"m0"')).assertEqual(-1); // the oldest went
         expect(kept.indexOf('"m13"') >= 0).assertTrue(); // the newest stayed
       });
@@ -157,7 +162,7 @@ export default function filePersistenceTests(): void {
       });
 
     it('evictionCountsWhatIsOnDiskNotWhatWasDeletedElsewhere',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const context: common.Context = fakeContext();
         const dir: string = `${(context as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
@@ -169,6 +174,7 @@ export default function filePersistenceTests(): void {
         for (let i: number = 0; i < 9; i++) { // + 3.6 MB, still under the 4 MB quota
           writeBatch(persistence, `{"marker":"old${i}","pad":"${big}"}`);
         }
+        await recoveriesDone(persistence);
         expect(persistence.readNextBatch() !== null).assertTrue(); // a drain accounts for all of them
         // The deferred-upload process uploads and deletes the big ones.
         for (const n of fs.listFileSync(dir)) {
@@ -189,8 +195,9 @@ export default function filePersistenceTests(): void {
       });
 
     it('anIdleDrainLooksForOrphanedClaimsAtMostOncePerMinute',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(fakeContext(), 'rum');
+        await recoveriesDone(persistence);
         persistence.readNextBatch();
         const before: number = calls()['listFileSync'];
         for (let i: number = 0; i < 10; i++) {

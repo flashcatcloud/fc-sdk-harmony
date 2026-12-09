@@ -37,9 +37,16 @@ const PENDING_DIR: string = 'pending';
 // The single pre-consent file earlier versions appended to; migrated before the
 // pending batches, which are newer.
 const LEGACY_PENDING_FILE: string = 'pending.ndjson';
+// Created in a directory by the native recovery (FC_RECOVER_LOCK, segment_store.c).
+const RECOVER_LOCK_FILE: string = 'recover.lock';
 // Without a cap an app that stays PENDING keeps pre-consent data without limit
 // (keep-alive alone is ~240 KB/h). Past it the oldest pending batches go.
 export const MAX_PENDING_BYTES: number = 4 * 1024 * 1024;
+// Runs of the pending directory's recovery that find its lock kept before the
+// recovery is given up on, each having waited for it ~200 ms (FC_LOCK_RETRIES,
+// napi_init.c). A process frozen while it recovers keeps it for as long as it
+// is frozen; uploads and the migration wait for the recovery meanwhile.
+const PENDING_RECOVERY_ATTEMPTS: number = 3;
 
 export interface Batch {
   batchId: string;   // the file name
@@ -57,9 +64,40 @@ enum AppendResult {
 }
 
 export interface UploadPersistence {
+  /**
+   * The recovery of dead processes' segments a drain has to let finish before
+   * it claims anything, or null when there is none. Starts the periodic one
+   * when it is due.
+   */
+  recovery(): Promise<void> | null;
   readNextBatch(): Batch | null;
   deleteBatch(batchId: string): void;
   restoreBatch(batch: Batch): void;
+}
+
+/** One run of the native recovery of a directory, on a worker thread (fcRecoverStart). */
+class Recovery {
+  handle: Object | null = null;
+  readonly done: Promise<void>;
+  private settle: () => void = () => {};
+
+  constructor() {
+    this.done = new Promise<void>((resolve: () => void) => {
+      this.settle = resolve;
+    });
+  }
+
+  finish(): void {
+    this.handle = null;
+    this.settle();
+  }
+
+  /** It seals nothing more once this returns (waits for a segment being sealed at most); done still settles. */
+  cancel(): void {
+    if (this.handle !== null) {
+      storage.fcRecoverCancel(this.handle);
+    }
+  }
 }
 
 /**
@@ -74,10 +112,16 @@ export interface UploadPersistence {
  * batches are visible to the drain. A force-rolled write (an error) does not
  * seal on the caller's thread: it asks the next drain, which the writer
  * triggers right away, to seal the segment first, so a burst of them shares
- * one batch. Segments left by a process that died are
- * sealed by the next one to look (construction, and once a minute per drain),
- * also from the upload extension; a segment its process still holds is never
- * touched.
+ * one batch.
+ *
+ * Segments left by a process that died are sealed by a recovery that runs on
+ * a native worker thread, never on the caller's: one starts when an instance
+ * is constructed (for the pre-consent directory: when its store is opened or
+ * its data is about to migrate), and once a minute from the drain. A drain
+ * claims nothing while one is running, and the pre-consent data migrates only
+ * after its directory's recovery, so a dead process's events still go first.
+ * A segment its process still holds is never touched. Construction does no
+ * file-system work on the calling thread.
  *
  * Upload order: the intake keeps the last view update to ARRIVE, so batches
  * must be uploaded in the order their events were written. Segments are sealed
@@ -135,7 +179,19 @@ export class FilePersistenceStrategy implements UploadPersistence {
   // Quota accounting without a stat per batch per drain: bytes per batch file
   // (plain or claimed), kept across drains and reconciled with each listing.
   private sizes: Map<string, number> = new Map<string, number>();
+  // When the last recovery of rootDir started; 0 until the first drain has
+  // restored the claims a killed upload left.
   private sweptMs: number = 0;
+  // Recoveries in flight, of rootDir and of pendingDir.
+  private recovering: Recovery | null = null;
+  private pendingRecovering: Recovery | null = null;
+  // A recovery of pendingDir has completed, or was given up on, in this instance.
+  private pendingRecovered: boolean = false;
+  // Runs of the pending directory's recovery under way so far.
+  private pendingAttempts: number = 0;
+  // GRANTED, and the pre-consent data waits for its recovery before it
+  // migrates: until then events are written after it, to the pending store.
+  private migrationDue: boolean = false;
   // Characters written since the quota was last enforced. Writes enforce it
   // once per segment's worth: the drain alone does not while uploads back off
   // or the device is offline, and batches would pile up past the quota.
@@ -148,41 +204,118 @@ export class FilePersistenceStrategy implements UploadPersistence {
     this.rootDir = `${filesDir}/flashcat/${featureName}`;
     this.pendingDir = `${this.rootDir}/${PENDING_DIR}`;
     FlashcatLog.d(`persistence[${featureName}]: filesDir=${filesDir} rootDir=${this.rootDir}`);
-    this.ensureDir(this.rootDir);
-    // Events a killed process left in its segments are older than anything
-    // written from now on: they become batches before the first drain.
-    this.sweep(Date.now());
-    storage.fcRecover(this.pendingDir);
-    this.rescanSizes();
+    // Nothing is read here: construction runs on the host's main thread when a
+    // feature is enabled. Segments a killed process left are sealed on a worker
+    // thread, starting now, whatever the consent and however soon this process
+    // dies after it; the drain waits for that before it claims anything. A
+    // recovered segment keeps the name its process gave it, older than any
+    // batch of this one, so it still uploads first. Stale claims and the quota
+    // bookkeeping are left to the first drain. The stores create their
+    // directory when they are opened.
+    this.recovering = this.recoverInBackground(this.rootDir, false);
   }
 
-  private ensureDir(dir: string): void {
-    // accessSync can THROW (not return false) when the path is missing on some
-    // HarmonyOS versions, so never gate mkdir on it. Create recursively and treat
-    // an "already exists" failure as success.
-    let exists: boolean = false;
+  /**
+   * Starts a recovery of the main or the pending directory on a worker thread.
+   * When it is done, on this thread: what it sealed is brought within its
+   * quota, and pre-consent data waiting for it migrates. Null when it could
+   * not be started (then nothing waits for it; the next one is a minute away,
+   * or the next migration).
+   */
+  private recoverInBackground(dir: string, pending: boolean): Recovery | null {
+    const recovery: Recovery = new Recovery();
+    let handle: Object | null = null;
     try {
-      exists = fs.accessSync(dir);
-    } catch (_a) {
-      exists = false;
-    }
-    if (exists) {
-      return;
-    }
-    try {
-      fs.mkdirSync(dir, true); // recursive: creates intermediate dirs too
+      handle = storage.fcRecoverStart(dir, (recovered: number) => {
+        recovery.finish();
+        try {
+          this.recovered(recovery, pending, recovered);
+        } catch (e) {
+          FlashcatLog.e(`persist: after recovery: ${e instanceof Error ? e.message : 'error'}`);
+        }
+      });
     } catch (_e) {
-      // Possibly created concurrently / already present — verify, else log.
-      let ok: boolean = false;
-      try {
-        ok = fs.accessSync(dir);
-      } catch (_v) {
-        ok = false;
+      handle = null;
+    }
+    if (handle === null) {
+      FlashcatLog.e(`persist: cannot start the recovery of ${dir}`);
+      return null;
+    }
+    recovery.handle = handle;
+    return recovery;
+  }
+
+  private recovered(recovery: Recovery, pending: boolean, sealed: number): void {
+    if (pending) {
+      if (this.pendingRecovering !== recovery) {
+        return; // cancelled by a wipe or close
       }
-      if (!ok) {
-        FlashcatLog.e(`ensureDir failed for ${dir}`);
+      this.pendingRecovering = null;
+      if (sealed < 0 && this.pendingAttempts < PENDING_RECOVERY_ATTEMPTS) {
+        // Another recovery of it kept the lock: usually one of this process
+        // that is ending (a cancelled one). Look again rather than migrate
+        // past segments not sealed yet.
+        this.pendingAttempts += 1;
+        this.pendingRecovering = this.recoverInBackground(this.pendingDir, true);
+        if (this.pendingRecovering !== null) {
+          return;
+        }
+      }
+      if (sealed < 0) {
+        // Still kept (another process holds it, frozen mid-recovery), or no
+        // run could be started: given up on, as a recovery of rootDir is.
+        // What it would have sealed stays in the directory, which is then
+        // not removed, for the next launch; uploads and the migration go on.
+        FlashcatLog.e(`persist: the recovery of ${this.pendingDir} is left for the next launch`);
+      }
+      this.pendingRecovered = true;
+      if (this.migrationDue) {
+        this.migratePending();
+      } else if (sealed > 0) {
+        this.trimPending();
+      }
+    } else if (this.recovering === recovery) {
+      this.recovering = null;
+      if (sealed > 0) {
+        this.listWithinQuota();
       }
     }
+  }
+
+  /** Stops the recoveries in flight: once this returns they seal nothing more. */
+  private cancelRecovery(pending: boolean): void {
+    const recovery: Recovery | null = pending ? this.pendingRecovering : this.recovering;
+    if (pending) {
+      this.pendingRecovering = null;
+    } else {
+      this.recovering = null;
+    }
+    recovery?.cancel();
+  }
+
+  recovery(): Promise<void> | null {
+    if (this.recovering === null && !this.closed) {
+      const now: number = Date.now();
+      if (this.sweptMs === 0) {
+        // First drain: the constructor's recovery is done. Claims an upload
+        // killed in flight left are restored before anything is claimed.
+        this.sweptMs = now;
+        this.restoreUploadingBatches();
+      } else if (now - this.sweptMs >= SWEEP_INTERVAL_MS) {
+        // Then once a minute: segments of a process that died since (a main
+        // process, seen from the upload extension), and claims gone stale.
+        this.sweptMs = now;
+        this.restoreUploadingBatches();
+        this.recovering = this.recoverInBackground(this.rootDir, false);
+      }
+    }
+    // Pre-consent data waiting for its recovery to migrate goes before what
+    // this process has written since: a drain waits for that one too.
+    const pending: Promise<void> | null = this.pendingRecovering !== null ? this.pendingRecovering.done : null;
+    if (this.recovering === null) {
+      return pending;
+    }
+    return pending === null ? this.recovering.done : Promise.all([this.recovering.done, pending]).then(() => {});
   }
 
   // ---- main (granted) writes ----
@@ -196,6 +329,11 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * after close().
    */
   write(serializedEvent: string, forceRoll: boolean = false): boolean {
+    if (this.migrationDue) {
+      // After the pre-consent data, which migrates once it is recovered; this
+      // event then migrates with it.
+      return this.writePending(serializedEvent);
+    }
     const writer: Object | null = this.openWriter();
     if (writer === null || !FilePersistenceStrategy.appended(writer, serializedEvent, 'persist.write')) {
       return false;
@@ -229,6 +367,8 @@ export class FilePersistenceStrategy implements UploadPersistence {
   close(): void {
     this.closed = true;
     this.rollDue = false;
+    this.cancelRecovery(false);
+    this.cancelRecovery(true);
     if (this.writer !== null) {
       storage.fcClose(this.writer);
       this.writer = null;
@@ -282,6 +422,10 @@ export class FilePersistenceStrategy implements UploadPersistence {
       if (this.pendingWriter === null) {
         return false;
       }
+      // What a process that died before consent was decided left here is
+      // sealed and brought within MAX_PENDING_BYTES, off this thread: each
+      // launch takes care of the launches before it.
+      this.recoverPending();
     }
     if (!FilePersistenceStrategy.appended(this.pendingWriter, serializedEvent, 'persist.writePending')) {
       return false;
@@ -301,16 +445,47 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * Each pending batch is deleted only once all its events are appended, so a
    * kill or a full disk mid-migration duplicates at most, never loses: what is
    * left is migrated on the next grant.
+   *
+   * Also runs when a feature is enabled under GRANTED, on the host's main
+   * thread, to settle what an earlier launch left before consent was decided.
+   * The pending directory exists only while it may hold something — it is
+   * removed once everything is migrated — so in the usual case this costs one
+   * check that it is not there.
+   *
+   * The data migrates only once the pending directory's recovery is done, so
+   * that a dead process's pre-consent events are in it. Until then this
+   * returns at once, and events written meanwhile go to the pending store,
+   * after the pre-consent ones; they migrate with them when the recovery
+   * completes (on this thread).
    */
   migratePending(): void {
+    if (this.pendingRecovering !== null) {
+      this.migrationDue = true;
+      return;
+    }
+    if (!this.pendingRecovered) {
+      if (this.pendingWriter === null && !FilePersistenceStrategy.exists(this.pendingDir)) {
+        return; // nothing was written before consent, or all of it is migrated
+      }
+      this.recoverPending();
+      // Left for the next grant when no recovery could be started.
+      this.migrationDue = this.pendingRecovering !== null;
+      return;
+    }
+    this.migrationDue = false;
     if (this.pendingWriter !== null) {
       // Sealed and unlocked: a segment whose seal failed is now recoverable.
       storage.fcClose(this.pendingWriter);
       this.pendingWriter = null;
+      // Only this process's own segments can be left (dead ones were recovered
+      // already): one whose seal just failed.
+      storage.fcRecover(this.pendingDir);
+    } else if (!FilePersistenceStrategy.exists(this.pendingDir)) {
+      return;
     }
-    storage.fcRecover(this.pendingDir);
     const names: string[] = this.trimPending();
     if (names.length === 0) {
+      this.removePendingDirIfEmpty();
       return;
     }
     const writer: Object | null = this.openWriter();
@@ -344,6 +519,45 @@ export class FilePersistenceStrategy implements UploadPersistence {
     }
     // Uploadable now, as they were collected long enough ago.
     storage.fcSeal(writer, false);
+    this.removePendingDirIfEmpty();
+  }
+
+  /** Starts the recovery of the pending directory, unless one is running. */
+  private recoverPending(): void {
+    if (this.pendingRecovering === null && !this.closed) {
+      this.pendingAttempts = 1;
+      this.pendingRecovering = this.recoverInBackground(this.pendingDir, true);
+    }
+  }
+
+  /**
+   * Removes the pending directory when nothing but the recovery lock is left in
+   * it: no batch kept for the next grant, no segment that could not be sealed.
+   * Its absence is what lets the next launch skip migratePending's work.
+   *
+   * The lock file is deleted first, then the empty directory: no recursive
+   * delete is relied on. Deleting the lock is safe here: the upload extension
+   * never recovers the pending directory, and no recovery of this process is
+   * running — this runs after it completed (or was given up on), with the
+   * synchronous one above already done. Another process's, which kept the
+   * lock, has nothing to seal in a directory holding nothing else. When the
+   * directory cannot be removed (a file appeared in it meanwhile) it stays,
+   * without its lock file, which the next recovery creates again; the next
+   * grant looks again.
+   */
+  private removePendingDirIfEmpty(): void {
+    try {
+      const names: string[] = fs.listFileSync(this.pendingDir);
+      if (!names.every((n: string) => n === RECOVER_LOCK_FILE)) {
+        return;
+      }
+      if (names.length > 0) {
+        fs.unlinkSync(`${this.pendingDir}/${RECOVER_LOCK_FILE}`);
+      }
+      fs.rmdirSync(this.pendingDir);
+    } catch (_e) {
+      // Kept: the next grant looks again.
+    }
   }
 
   /**
@@ -400,6 +614,9 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   /** NOT_GRANTED transition: discard the pre-consent events. */
   wipePending(): void {
+    // A recovery still running would seal what is deleted below into batches.
+    this.cancelRecovery(true);
+    this.migrationDue = false;
     if (this.pendingWriter !== null) {
       storage.fcWipe(this.pendingWriter);
       storage.fcClose(this.pendingWriter);
@@ -419,6 +636,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
    */
   wipeAll(): void {
     this.wipePending();
+    this.cancelRecovery(false);
     this.rollDue = false;
     if (this.writer !== null) {
       // Released, not kept open: the next write opens a new store.
@@ -450,18 +668,19 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * when a force-rolled event is in it, or when it is past its window.
    */
   readNextBatch(): Batch | null {
+    // Nothing is claimed while a recovery runs (the drain awaits recovery()
+    // first): recovered segments keep the names their process gave them, so
+    // they are claimed before this process's batches even when those were
+    // sealed first.
+    if (this.recovery() !== null) {
+      return null;
+    }
     const now: number = Date.now();
     this.openFailed = false;
     if (this.writer !== null) {
       storage.fcSeal(this.writer, !this.rollDue);
     }
     this.rollDue = false;
-    // Recover stale claims and dead processes' segments during the process's
-    // lifetime, not only at construction — an orphaned .uploading file (process
-    // killed mid-upload) must become drainable without waiting for a cold start.
-    if (now - this.sweptMs >= SWEEP_INTERVAL_MS) {
-      this.sweep(now);
-    }
     const listed: string[] | null = this.listWithinQuota();
     if (listed === null) {
       return null;
@@ -508,12 +727,6 @@ export class FilePersistenceStrategy implements UploadPersistence {
       this.enforceQuota();
     }
     return listed;
-  }
-
-  private sweep(now: number): void {
-    this.sweptMs = now;
-    this.restoreUploadingBatches();
-    storage.fcRecover(this.rootDir);
   }
 
   /**
@@ -569,13 +782,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * over live data.
    */
   private restoreTargetName(originalName: string): string {
-    let exists: boolean = false;
-    try {
-      exists = fs.accessSync(`${this.rootDir}/${originalName}`);
-    } catch (_e) {
-      exists = false;
-    }
-    if (!exists) {
+    if (!FilePersistenceStrategy.exists(`${this.rootDir}/${originalName}`)) {
       return originalName;
     }
     const stem: string = originalName.slice(0, originalName.length - BATCH_SUFFIX.length);
@@ -693,8 +900,9 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * would sit outside every quota — but are never eviction victims themselves
    * (they may be mid-upload; stale ones are first restored to plain batches by
    * restoreUploadingBatches and evicted on a later pass). Segments are not
-   * counted: a writer holds two at most, and a dead process's are sealed
-   * into batches by the next sweep.
+   * counted: a writer's are sealed by its background thread (they count once
+   * sealed, at the next pass), and a dead process's are sealed by the next
+   * launch's recovery, which then runs this pass.
    */
   private enforceQuota(): void {
     let total: number = 0;
@@ -717,14 +925,6 @@ export class FilePersistenceStrategy implements UploadPersistence {
     }
   }
 
-  /** Rebuild the per-batch byte map from the directory. */
-  private rescanSizes(): void {
-    const names: string[] | null = this.listBatchFiles();
-    if (names !== null) {
-      this.reconcileSizes(names); // a directory that cannot be listed keeps what we had
-    }
-  }
-
   /**
    * Rebuild the per-batch byte map from a directory listing: sizes already
    * known are kept, only names not seen before are stat'ed. A claim keeps the
@@ -738,6 +938,14 @@ export class FilePersistenceStrategy implements UploadPersistence {
       next.set(n, known !== undefined ? known : FilePersistenceStrategy.sizeOf(`${this.rootDir}/${n}`));
     }
     this.sizes = next;
+  }
+
+  private static exists(path: string): boolean {
+    try {
+      return fs.accessSync(path);
+    } catch (_e) {
+      return false; // accessSync throws instead of returning false for a missing path on some versions
+    }
   }
 
   private static unlinkQuietly(path: string): void {

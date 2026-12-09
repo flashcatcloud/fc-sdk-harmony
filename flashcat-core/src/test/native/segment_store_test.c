@@ -990,6 +990,56 @@ static int test_a_write_that_makes_no_progress_fails_the_seal(void) {
     return 0;
 }
 
+typedef struct {
+    const char *dir;
+    fc_cancel *cancel;
+    int recovered;
+} cancellable_run;
+
+static void *run_cancellable(void *arg) {
+    cancellable_run *run = arg;
+    run->recovered = fc_recover_cancellable(run->dir, run->cancel);
+    return NULL;
+}
+
+/*
+ * A recovery running on another thread is stopped by fc_cancel_set: once it
+ * returns no batch file is written any more (it waits for the one segment
+ * being sealed at that moment), and what was not sealed stays for the next
+ * recovery, which seals it in order. Cancelled before it starts, it seals
+ * nothing.
+ */
+static int test_a_cancelled_recovery_seals_nothing_more(void) {
+    char dir[512];
+    new_dir(dir, sizeof(dir), scratch);
+    CHECK(dead_segments_newest_first(dir, 5), "segments");
+    fc_cancel cancel;
+    fc_cancel_init(&cancel);
+    fc_cancel_set(&cancel);
+    CHECK(fc_recover_cancellable(dir, &cancel) == 0 && count(dir, ".seg") == 5, "cancelled before it started");
+    fc_cancel_destroy(&cancel);
+
+    fc_cancel_init(&cancel);
+    cancellable_run run = {dir, &cancel, -1};
+    pthread_t thread;
+    fc_test_seal_delay_ms = SLOW_SEAL_MS;
+    CHECK(pthread_create(&thread, NULL, run_cancellable, &run) == 0, "thread");
+    usleep((useconds_t)SLOW_SEAL_MS * 1500u); /* the second seal is under way */
+    fc_cancel_set(&cancel);
+    int batches = count(dir, ".ndjson");
+    pthread_join(thread, NULL);
+    fc_test_seal_delay_ms = 0;
+    fc_cancel_destroy(&cancel);
+    CHECK(batches == 2 && run.recovered == 2, "batches at cancel=%d recovered=%d", batches, run.recovered);
+    CHECK(count(dir, ".ndjson") == 2 && count(dir, ".seg") == 3, "batches=%d segments=%d", count(dir, ".ndjson"),
+          count(dir, ".seg"));
+    CHECK(fc_recover(dir) == 3, "the rest is recovered later");
+    int ordered;
+    long lines = drain(dir, &ordered);
+    CHECK(lines == 50 && ordered, "lines=%ld ordered=%d", lines, ordered);
+    return 0;
+}
+
 #define RUN(test, ...)                                 \
     do {                                               \
         int r_ = test(__VA_ARGS__);                     \
@@ -1037,6 +1087,7 @@ int main(int argc, char **argv) {
     RUN(test_two_recoveries_run_one_after_the_other);
     RUN(test_a_held_recovery_lock_is_not_waited_for);
     RUN(test_a_write_that_makes_no_progress_fails_the_seal);
+    RUN(test_a_cancelled_recovery_seals_nothing_more);
     printf("%d passed, %d failed (native)\n", passed, failures);
     return failures == 0 ? 0 : 1;
 }
