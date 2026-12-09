@@ -40,7 +40,7 @@ function testContext(): FlashcatContext {
     version: '1.0.0',
     bundleId: 'com.example.demo',
     source: 'harmony',
-    sdkVersion: '0.8.2',
+    sdkVersion: '0.9.0',
     device: {
       brand: 'HUAWEI', model: 'Pura', osName: 'HarmonyOS', osVersion: 'NEXT',
       apiVersion: 18, deviceType: 'phone'
@@ -108,6 +108,7 @@ class FakeCore implements SdkCore {
     return [];
   }
   setUserInfo(_user: UserInfo): void {}
+  addUserProperties(_extraInfo: Record<string, Object>): void {}
   clearUserInfo(): void {}
   getIntakeTarget(): IntakeTarget {
     return { host: 'https://intake.example.com', clientToken: 'token' };
@@ -806,7 +807,7 @@ export default function sessionOnErrorTests(): void {
           const viewBody: Record<string, Object> = view['view'] as Record<string, Object>;
           expect(errorView['id']).assertEqual(viewBody['id']);
           expect(viewBody['name']).assertEqual('ApplicationLaunch');
-          expect(viewBody['url']).assertEqual('ApplicationLaunch');
+          expect(viewBody['url']).assertEqual('flashcat/application-launch/view');
           expect(errorView['name']).assertEqual('ApplicationLaunch');
           expect(view['date']).assertEqual(crashedAtMs);
           expect(viewBody['is_active']).assertEqual(false);
@@ -3324,7 +3325,7 @@ export default function sessionOnErrorTests(): void {
     };
     const launchViewsOf = (scope: CapturingScope): Array<Record<string, Object>> =>
       scope.ofType('view').filter((v: Record<string, Object>) =>
-        (v['view'] as Record<string, Object>)['url'] === 'ApplicationLaunch');
+        (v['view'] as Record<string, Object>)['url'] === 'flashcat/application-launch/view');
     const lastLaunchView = (scope: CapturingScope): Record<string, Object> => {
       const views: Array<Record<string, Object>> = launchViewsOf(scope);
       expect(views.length > 0).assertTrue();
@@ -3520,7 +3521,7 @@ export default function sessionOnErrorTests(): void {
     const viewOf = (event: Record<string, Object>): Record<string, Object> =>
       event['view'] as Record<string, Object>;
     const launchViewsOf = (scope: CapturingScope): Array<Record<string, Object>> =>
-      scope.ofType('view').filter((v: Record<string, Object>) => viewOf(v)['url'] === 'ApplicationLaunch');
+      scope.ofType('view').filter((v: Record<string, Object>) => viewOf(v)['url'] === 'flashcat/application-launch/view');
     const contextOf = (event: Record<string, Object>): Record<string, Object> =>
       (event['context'] ?? {}) as Record<string, Object>;
 
@@ -3779,7 +3780,7 @@ export default function sessionOnErrorTests(): void {
         expect(viewNameOf(error)).assertEqual('Background');
         const view: Record<string, Object> = background.ofType('view')[0];
         expect(viewNameOf(view)).assertEqual('Background');
-        expect((view['view'] as Record<string, Object>)['url']).assertEqual('Background');
+        expect((view['view'] as Record<string, Object>)['url']).assertEqual('flashcat/background/view');
         // Negative control: in the foreground, the ApplicationLaunch view.
         const foreground: CapturingScope = nextLaunch(core, scope.lastView, 100, false, nativeCrash(Date.now()));
         expect(viewNameOf(foreground.ofType('error')[0])).assertEqual('ApplicationLaunch');

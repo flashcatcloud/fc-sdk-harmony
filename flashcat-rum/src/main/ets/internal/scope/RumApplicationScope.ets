@@ -156,7 +156,9 @@ export class RumApplicationScope implements RumScope {
   private static startsUserActivity(event: RumRawEvent): boolean {
     return event.kind !== 'keepAlive' && event.kind !== 'markCrash' && event.kind !== 'openLaunchView'
       && event.kind !== 'stopView' && event.kind !== 'stopResource'
-      && event.kind !== 'stopResourceWithError' && event.kind !== 'addViewLoadingTime';
+      && event.kind !== 'stopResourceWithError' && event.kind !== 'addViewLoadingTime'
+      && event.kind !== 'addLongTask' && event.kind !== 'addViewAttributes'
+      && event.kind !== 'removeViewAttributes' && event.kind !== 'addTiming';
   }
 
   private rememberExpiredView(session: RumSessionScope): void {
@@ -182,7 +184,7 @@ export class RumApplicationScope implements RumScope {
    */
   private maybeRestartExpiredView(session: RumSessionScope, event: RumRawEvent, restartAtMs: number): void {
     if (event.kind !== 'addAction' && event.kind !== 'addError'
-      && event.kind !== 'startResource') {
+      && event.kind !== 'startResource' && event.kind !== 'operationStep') {
       // NOT consumed: a non-qualifying event must not burn the remembered view,
       // or the next qualifying event finds nothing to restart.
       return;

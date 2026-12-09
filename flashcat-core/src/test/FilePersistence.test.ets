@@ -2,6 +2,7 @@ import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { FilePersistenceStrategy, Batch } from '../main/ets/internal/persistence/FilePersistenceStrategy';
+import { recoveriesDone } from './SegmentFiles';
 
 let dirSeq: number = 0;
 
@@ -16,7 +17,8 @@ function eventLine(dateMs: number, marker: string): string {
   return `{"type":"view","date":${dateMs},"marker":"${marker}"}`;
 }
 
-function readAllBatches(persistence: FilePersistenceStrategy): string {
+async function readAllBatches(persistence: FilePersistenceStrategy): Promise<string> {
+  await recoveriesDone(persistence);
   let all: string = '';
   for (let i: number = 0; i < 50; i++) {
     const batch: Batch | null = persistence.readNextBatch();
@@ -27,6 +29,12 @@ function readAllBatches(persistence: FilePersistenceStrategy): string {
     persistence.deleteBatch(batch.batchId);
   }
   return all;
+}
+
+/** Writes the event in a batch of its own: seals the segment, as a flush does. */
+function writeBatch(persistence: FilePersistenceStrategy, line: string): void {
+  persistence.write(line);
+  persistence.rollActive();
 }
 
 function calls(): Record<string, number> {
@@ -41,7 +49,7 @@ function batchCount(context: common.Context): number {
 export default function filePersistenceTests(): void {
   describe('FilePersistence', (): void => {
     it('migrationDropsEventsOlderThanRetentionWindow',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(fakeContext(), 'rum');
         const staleMs: number = Date.now() - 30 * 60 * 60 * 1000; // 30 h old
@@ -51,14 +59,14 @@ export default function filePersistenceTests(): void {
         expect(persistence.writePending(eventLine(freshMs, 'fresh'))).assertTrue();
         persistence.migratePending();
 
-        const uploaded: string = readAllBatches(persistence);
+        const uploaded: string = await readAllBatches(persistence);
         // The intake silently discards >24 h events — migrating them is waste.
         expect(uploaded.indexOf('stale')).assertEqual(-1);
         expect(uploaded.indexOf('fresh') >= 0).assertTrue();
       });
 
-    it('fullPendingBufferEvictsOldestHalfNotNewWrites',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+    it('fullPendingBufferEvictsTheOldestNotNewWrites',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(fakeContext(), 'rum');
         // ~1 KB per line; the 4 MB cap needs ~4100 lines to trip.
@@ -68,31 +76,33 @@ export default function filePersistenceTests(): void {
           persistence.writePending(`{"type":"view","date":${Date.now()},"seq":${i},"pad":"${filler}"}`);
         }
         persistence.migratePending();
-        const uploaded: string = readAllBatches(persistence);
+        const uploaded: string = await readAllBatches(persistence);
         // The NEWEST write must have survived; the very first must be gone.
         expect(uploaded.indexOf(`"seq":${total - 1},`) >= 0).assertTrue();
         expect(uploaded.indexOf('"seq":0,')).assertEqual(-1);
       });
 
     it('wipeAllRemovesCollectedBatchesAndPending',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const ctx: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum');
-        persistence.write(eventLine(Date.now(), 'collected'), true);
+        writeBatch(persistence, eventLine(Date.now(), 'collected'));
         persistence.writePending(eventLine(Date.now(), 'buffered'));
 
         persistence.wipeAll();
 
+        await recoveriesDone(persistence);
         expect(persistence.readNextBatch()).assertNull();
         persistence.migratePending();
+        await recoveriesDone(persistence);
         expect(persistence.readNextBatch()).assertNull();
       });
 
     it('tornTrailingLineIsDroppedNotShipped',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const ctx: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(ctx, 'rum');
-        persistence.write(eventLine(Date.now(), 'good'), true);
+        writeBatch(persistence, eventLine(Date.now(), 'good'));
 
         // Simulate a mid-append kill: raw partial JSON without trailing newline.
         const dir: string = `${(ctx as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
@@ -103,6 +113,7 @@ export default function filePersistenceTests(): void {
         fs.writeSync(file.fd, '{"type":"view","date":123,"torn');
         fs.closeSync(file);
 
+        await recoveriesDone(persistence);
         const batch: Batch | null = persistence.readNextBatch();
         expect(batch !== null).assertTrue();
         if (batch !== null) {
@@ -118,20 +129,20 @@ export default function filePersistenceTests(): void {
         const context: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         for (let i: number = 0; i < 300; i++) {
-          persistence.write(eventLine(Date.now(), `e${i}`), true);
+          writeBatch(persistence, eventLine(Date.now(), `e${i}`));
         }
         expect(batchCount(context)).assertEqual(300);
       });
 
     it('theByteQuotaStillEvictsTheOldestBatches',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const context: common.Context = fakeContext();
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         const big: string = 'x'.repeat(400 * 1024);
         for (let i: number = 0; i < 14; i++) { // ~5.6 MB written, quota 4 MB
-          persistence.write(`{"marker":"m${i}","pad":"${big}"}`, true);
+          writeBatch(persistence, `{"marker":"m${i}","pad":"${big}"}`);
         }
-        const kept: string = readAllBatches(persistence);
+        const kept: string = await readAllBatches(persistence);
         expect(kept.indexOf('"m0"')).assertEqual(-1); // the oldest went
         expect(kept.indexOf('"m13"') >= 0).assertTrue(); // the newest stayed
       });
@@ -139,85 +150,54 @@ export default function filePersistenceTests(): void {
     it('openingABatchDoesNotRescanTheDirectory',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(fakeContext(), 'rum');
-        persistence.write(eventLine(Date.now(), 'first'), true); // first quota pass scans once
+        writeBatch(persistence, eventLine(Date.now(), 'first')); // first quota pass scans once
         const before: Record<string, number> = { 'list': calls()['listFileSync'], 'stat': calls()['statSync'],
           'access': calls()['accessSync'] };
         for (let i: number = 0; i < 200; i++) {
-          persistence.write(eventLine(Date.now(), `e${i}`), true); // each opens a new batch
+          writeBatch(persistence, eventLine(Date.now(), `e${i}`)); // each opens a new batch
         }
         expect(calls()['statSync'] - before['stat']).assertEqual(0);
         expect(calls()['listFileSync'] - before['list']).assertEqual(0);
         expect(calls()['accessSync'] - before['access']).assertEqual(0); // no dir check per write
       });
 
-    it('filesAnotherProcessDeletedStopCountingAfterTheRescan',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+    it('evictionCountsWhatIsOnDiskNotWhatWasDeletedElsewhere',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const context: common.Context = fakeContext();
         const dir: string = `${(context as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
         for (let i: number = 0; i < 5; i++) {
-          persistence.write(eventLine(Date.now(), `keep${i}`), true); // oldest, small
+          writeBatch(persistence, eventLine(Date.now(), `keep${i}`)); // oldest, small
         }
-        const keep: string[] = fs.listFileSync(dir);
+        const keep: string[] = fs.listFileSync(dir).filter((n: string) => n.endsWith('.ndjson'));
         const big: string = 'x'.repeat(400 * 1024);
         for (let i: number = 0; i < 9; i++) { // + 3.6 MB, still under the 4 MB quota
-          persistence.write(`{"marker":"old${i}","pad":"${big}"}`, true);
+          writeBatch(persistence, `{"marker":"old${i}","pad":"${big}"}`);
         }
+        await recoveriesDone(persistence);
+        expect(persistence.readNextBatch() !== null).assertTrue(); // a drain accounts for all of them
         // The deferred-upload process uploads and deletes the big ones.
         for (const n of fs.listFileSync(dir)) {
-          if (keep.indexOf(n) < 0) {
+          if (n.endsWith('.ndjson') && keep.indexOf(n) < 0) {
             fs.unlinkSync(`${dir}/${n}`);
           }
         }
-        const realNow: () => number = Date.now;
-        Date.now = (): number => realNow() + 61 * 1000; // past the rescan interval
-        try {
-          for (let i: number = 0; i < 9; i++) {
-            persistence.write(`{"marker":"new${i}","pad":"${big}"}`, true);
-          }
-        } finally {
-          Date.now = realNow;
+        for (let i: number = 0; i < 9; i++) {
+          writeBatch(persistence, `{"marker":"new${i}","pad":"${big}"}`);
         }
+        persistence.readNextBatch();
         // Stale accounting would count 7.2 MB and evict the small, still
         // undelivered batches to make room.
         const left: string[] = fs.listFileSync(dir);
-        for (const n of keep) {
-          expect(left.indexOf(n) >= 0).assertTrue();
-        }
-      });
-
-    it('evictionCountsFromTheDirectoryNotStaleAccounting',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-        // Same as above, but the other process deletes inside the rescan window:
-        // eviction must still see the real bytes before deleting anything.
-        const context: common.Context = fakeContext();
-        const dir: string = `${(context as Object as Record<string, Object>)['filesDir'] as string}/flashcat/rum`;
-        const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(context, 'rum');
-        for (let i: number = 0; i < 5; i++) {
-          persistence.write(eventLine(Date.now(), `keep${i}`), true);
-        }
-        const keep: string[] = fs.listFileSync(dir);
-        const big: string = 'x'.repeat(400 * 1024);
-        for (let i: number = 0; i < 9; i++) {
-          persistence.write(`{"marker":"old${i}","pad":"${big}"}`, true);
-        }
-        for (const n of fs.listFileSync(dir)) {
-          if (keep.indexOf(n) < 0) {
-            fs.unlinkSync(`${dir}/${n}`);
-          }
-        }
-        for (let i: number = 0; i < 9; i++) {
-          persistence.write(`{"marker":"new${i}","pad":"${big}"}`, true);
-        }
-        const left: string[] = fs.listFileSync(dir);
-        for (const n of keep) {
-          expect(left.indexOf(n) >= 0).assertTrue();
+        for (const n of keep) { // plain, or claimed by one of the drains
+          expect(left.some((l: string) => l.startsWith(n))).assertTrue();
         }
       });
 
     it('anIdleDrainLooksForOrphanedClaimsAtMostOncePerMinute',
-      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(fakeContext(), 'rum');
+        await recoveriesDone(persistence);
         persistence.readNextBatch();
         const before: number = calls()['listFileSync'];
         for (let i: number = 0; i < 10; i++) {

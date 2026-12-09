@@ -1,10 +1,12 @@
 {
   name: "@flashcatcloud/core",
-  version: "0.8.2",
+  version: "0.9.0",
   description: "FlashCat HarmonyOS SDK core: init, configuration, context, message bus, storage and batched upload.",
   main: "Index.ets",
   license: "Apache-2.0",
   author: "FlashCat <developer@flashcat.com> (https://flashcat.cloud)",
   repository: "https://github.com/flashcatcloud/fc-sdk-harmony",
-  dependencies: {}
+  dependencies: {
+    "libflashcat_storage.so": "file:./src/main/cpp/types/libflashcat_storage"
+  }
 }

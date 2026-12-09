@@ -109,7 +109,7 @@ export class FlashcatCore implements SdkCore {
     this.crashPendingStore = new CrashPendingStore(context, !backgroundProcess);
   }
 
-  /** Called by Flashcat.initialize. Flush buffered events when the app backgrounds. */
+  /** Called by Flashcat.initialize. Seals and uploads the written events when the app backgrounds. */
   initialize(): void {
     FlashcatLog.setEnabled(this.configuration.verbose);
     this.bus.setReceiver(CRASH_STORAGE_TARGET, this.crashPendingStore);
@@ -252,6 +252,9 @@ export class FlashcatCore implements SdkCore {
     }
     if (this.features.has(feature.name)) {
       return; // already enabled — ignore the duplicate (avoids leaking a 2nd hook)
+    }
+    if (!FilePersistenceStrategy.nativeLibraryLoaded()) {
+      return; // nothing could be stored: the feature is not started
     }
     const persistence: FilePersistenceStrategy =
       new FilePersistenceStrategy(this.context, feature.name, this.configuration.batchSize);
@@ -406,6 +409,38 @@ export class FlashcatCore implements SdkCore {
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'user_changed' } as Record<string, Object>);
   }
 
+  addUserProperties(extraInfo: Record<string, Object>): void {
+    // Untyped callers can pass null or a non-object.
+    if (extraInfo === null || extraInfo === undefined || typeof extraInfo !== 'object' || Array.isArray(extraInfo)) {
+      FlashcatLog.usage('addUserProperties ignored: extraInfo must be an object');
+      return;
+    }
+    this.drainPendingRum();
+    // A new user record: the one the host passed to setUserInfo, and its extra
+    // info, stay the host's own, and events already snapshotted keep theirs.
+    const current: UserInfo = this.contextProvider.getUser();
+    const merged: Record<string, Object> = {};
+    const previous: Record<string, Object> = current.extraInfo ?? {};
+    for (const k of Object.keys(previous)) {
+      merged[k] = previous[k];
+    }
+    for (const k of Object.keys(extraInfo)) {
+      merged[k] = extraInfo[k];
+    }
+    const next: UserInfo = { extraInfo: merged };
+    if (current.id !== undefined) {
+      next.id = current.id;
+    }
+    if (current.name !== undefined) {
+      next.name = current.name;
+    }
+    if (current.email !== undefined) {
+      next.email = current.email;
+    }
+    // No user_changed: the identity is the same (Android notifies no listener either).
+    this.contextProvider.setUser(next);
+  }
+
   setTrackingConsent(consent: TrackingConsent): void {
     if (this.backgroundProcess) {
       FlashcatLog.e('setTrackingConsent ignored in the deferred-upload process (consent is read-only there)');
@@ -442,8 +477,7 @@ export class FlashcatCore implements SdkCore {
       // The RUM view snapshot and pending crash incidents live outside the
       // feature batches but are just as personal — a whole ViewEvent, and a
       // crash's stack plus session/view ids. Revocation has to take them too.
-      this.bus.send(CRASH_STORAGE_TARGET,
-        { 'type': 'crash_storage_consent_revoked' } as Record<string, Object>);
+      this.bus.send(CRASH_STORAGE_TARGET, { 'type': 'crash_storage_wipe' } as Record<string, Object>);
       // RUM may still hold events in memory that have not reached a batch;
       // those are the refused user's data as much as the batches are.
       this.bus.send(RUM_FEATURE_NAME, { 'type': 'consent_revoked' } as Record<string, Object>);
@@ -455,6 +489,26 @@ export class FlashcatCore implements SdkCore {
       this.features.forEach((r: RegisteredFeature) => r.scheduler.stop());
       this.deferredUploadRegistrar.deregister(this.deferredWorkOptions());
     }
+  }
+
+  /**
+   * Android's `clearAllData`: delete every event collected and not uploaded yet
+   * — each feature's batches and pre-consent buffer, the pending crash
+   * incidents and the RUM view snapshot — and the stored anonymous id (the next
+   * launch is a new device) without stopping anything. Uploads,
+   * consent and the running session carry on; what is recorded next is kept.
+   */
+  clearAllData(): void {
+    if (this.backgroundProcess) {
+      FlashcatLog.e('clearAllData ignored in the deferred-upload process');
+      return;
+    }
+    // Events the host called before this one are written first, so they go too.
+    this.drainPendingRum();
+    this.features.forEach((r: RegisteredFeature) => r.persistence.wipeAll());
+    this.bus.send(CRASH_STORAGE_TARGET, { 'type': 'crash_storage_wipe' } as Record<string, Object>);
+    this.contextProvider.forgetPersistedIdentity();
+    this.bus.send(RUM_FEATURE_NAME, { 'type': 'data_cleared' } as Record<string, Object>);
   }
 
   getIntakeTarget(): IntakeTarget {
@@ -509,9 +563,10 @@ export class FlashcatCore implements SdkCore {
       // Each step on its own: a failing one must not skip the next (onStop
       // releases the feature's own timers and subscriptions).
       try {
-        r.persistence.rollActive(); // close buffered events so they're recovered next launch
+        // What was written becomes uploadable batches; the native stores are released.
+        r.persistence.close();
       } catch (error) {
-        FlashcatLog.e(`stop: ${r.feature.name} roll failed: ${error instanceof Error ? error.message : 'error'}`);
+        FlashcatLog.e(`stop: ${r.feature.name} close failed: ${error instanceof Error ? error.message : 'error'}`);
       }
       try {
         r.scheduler.stop();
@@ -614,7 +669,7 @@ export class FlashcatCore implements SdkCore {
    * main process left under files/flashcat/. Runs only under persisted GRANTED.
    */
   private discoverUploadPipelines(): void {
-    if (this.consent !== TrackingConsent.GRANTED) {
+    if (this.consent !== TrackingConsent.GRANTED || !FilePersistenceStrategy.nativeLibraryLoaded()) {
       return;
     }
     try {
@@ -633,9 +688,10 @@ export class FlashcatCore implements SdkCore {
         if (!isDir) {
           continue;
         }
-        // The configured batchSize is passed for consistency, but claim safety
-        // no longer depends on the two processes agreeing: the foreign-batch
-        // claim guard floors at the largest supported window.
+        // Upload only: this process writes no events, so it opens no segment
+        // of its own. The segments a dead main process left are sealed off
+        // this thread from construction on, and its drains wait for that;
+        // those of a live (even frozen) one are left alone.
         const persistence: FilePersistenceStrategy =
           new FilePersistenceStrategy(this.context, name, this.configuration.batchSize);
         const uploader: DataUploader = new DataUploader(
@@ -792,7 +848,9 @@ class PersistenceEventWriter implements EventWriter {
   write(event: Record<string, Object>, forceFlush?: boolean): boolean {
     const consent: TrackingConsent = this.consentSupplier();
     const eventType: Object | undefined = event['type'];
-    FlashcatLog.d(`write: type=${typeof eventType === 'string' ? eventType : '?'} consent=${consent} forceFlush=${forceFlush === true}`);
+    if (FlashcatLog.isEnabled()) { // every event passes here: no message is built unless it is logged
+      FlashcatLog.d(`write: type=${typeof eventType === 'string' ? eventType : '?'} consent=${consent} forceFlush=${forceFlush === true}`);
+    }
     if (consent === TrackingConsent.NOT_GRANTED) {
       return false;
     }
@@ -807,7 +865,9 @@ class PersistenceEventWriter implements EventWriter {
       // A force-flush asks for an immediate upload. While the intake is failing
       // none can happen, so the event joins the active batch (which still rolls
       // on age) instead of closing it: offline, every failed request would
-      // otherwise open a new batch file and trigger a doomed upload.
+      // otherwise open a new batch file and trigger a doomed upload. Either way
+      // the event survives the process: a force-flushed event (an error, a
+      // crash) may be the last thing the process does.
       const force: boolean = forceFlush === true && !this.backingOff();
       const ok: boolean = this.persistence.write(line, force);
       if (ok && force) {

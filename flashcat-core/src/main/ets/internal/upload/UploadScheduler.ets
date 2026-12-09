@@ -159,6 +159,15 @@ export class UploadScheduler {
     // finalizing hands it back instead of stranding it until the stale-claim sweep.
     let claimed: Batch | null = null;
     try {
+      // Dead processes' segments are being sealed off this thread: wait for
+      // that without blocking it, so their events are claimed first.
+      const recovery: Promise<void> | null = this.persistence.recovery();
+      if (recovery !== null) {
+        await recovery;
+        if (!this.running) {
+          return;
+        }
+      }
       const batch: Batch | null = this.persistence.readNextBatch();
       claimed = batch;
       if (batch === null) {
@@ -267,6 +276,13 @@ export class UploadScheduler {
   }
 
   private async flushOneForWork(): Promise<boolean> {
+    const recovery: Promise<void> | null = this.persistence.recovery();
+    if (recovery !== null) {
+      await recovery; // see drainOnce
+      if (this.stopRequested) {
+        return false;
+      }
+    }
     const batch: Batch | null = this.persistence.readNextBatch();
     if (batch === null) {
       return false;

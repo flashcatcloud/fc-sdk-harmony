@@ -1,6 +1,7 @@
 import { EventWriter, FlashcatLog } from '@flashcatcloud/core';
 import { RumEventMapper } from '../RumTypes';
 import { LastViewSnapshot } from './LastViewSnapshot';
+import { RumEventAssembler } from './assembly/RumEventAssembler';
 
 /**
  * Phase-2 R3: holds the app-supplied {@link RumEventMapper} and applies it at the
@@ -52,7 +53,8 @@ export class RumEventMapperHolder {
     }
     RumEventMapperHolder.applying = true;
     try {
-      const result: Record<string, Object> | null = m(event);
+      // Its own copy: the parts an event shares with the next ones are not the mapper's to edit.
+      const result: Record<string, Object> | null = m(RumEventAssembler.ownedByMapper(event));
       if (result === null) {
         const type: Object | undefined = event['type'];
         FlashcatLog.d(`rum.mapper: dropped event type=${typeof type === 'string' ? type : '?'}`);

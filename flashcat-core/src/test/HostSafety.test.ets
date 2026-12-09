@@ -1,12 +1,16 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { ConfigurationBuilder } from '../main/ets/config/Configuration';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import storage from 'libflashcat_storage.so';
+import { Configuration, ConfigurationBuilder } from '../main/ets/config/Configuration';
 import { TrackingConsent } from '../main/ets/privacy/TrackingConsent';
 import { FlashcatCore } from '../main/ets/internal/FlashcatCore';
 import { EventWriter, Feature, FeatureScope } from '../main/ets/api/feature/Feature';
 import { FlashcatContext, UserInfo } from '../main/ets/api/context/FlashcatContext';
 import { Flashcat } from '../main/ets/Flashcat';
+import { SdkCore } from '../main/ets/api/SdkCore';
+import { FlashcatLog } from '../main/ets/internal/FlashcatLog';
 import { UploadScheduler } from '../main/ets/internal/upload/UploadScheduler';
 import { UploadPersistence, Batch } from '../main/ets/internal/persistence/FilePersistenceStrategy';
 import { BatchUploader, UploadStatus } from '../main/ets/internal/upload/DataUploader';
@@ -18,6 +22,10 @@ function delay(ms: number): Promise<void> {
 /** Storage whose first read throws (a transient file-system failure), then is empty. */
 class FlakyPersistence implements UploadPersistence {
   reads: number = 0;
+  recovery(): Promise<void> | null {
+    return null;
+  }
+
   readNextBatch(): Batch | null {
     this.reads += 1;
     if (this.reads === 1) {
@@ -33,6 +41,10 @@ class FlakyPersistence implements UploadPersistence {
 class OneBatchPersistence implements UploadPersistence {
   private given: boolean = false;
   readonly restored: string[] = [];
+  recovery(): Promise<void> | null {
+    return null;
+  }
+
   readNextBatch(): Batch | null {
     if (this.given) {
       return null;
@@ -55,6 +67,10 @@ class ThrowingUploader implements BatchUploader {
 /** Always has a batch to hand out. */
 class EndlessBatches implements UploadPersistence {
   private seq: number = 0;
+  recovery(): Promise<void> | null {
+    return null;
+  }
+
   readNextBatch(): Batch | null {
     this.seq += 1;
     return { batchId: `b-${this.seq}`, data: '{}', eventCount: 1 } as Object as Batch;
@@ -253,6 +269,64 @@ export default function hostSafetyTests(): void {
         expect(registeredAfterFailedStart).assertTrue();
         expect(failsToStop.stopped).assertTrue();
         expect(healthy.stopped).assertTrue(); // stopped although an earlier feature failed
+      });
+
+    it('aMissingNativeLibraryIsReportedOnceAndNothingIsStored',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The import reads as undefined, as on a device whose HAP left the library out.
+        const native: Record<string, Object> = storage as Object as Record<string, Object>;
+        const hilogKit: Record<string, Object> = hilog as Object as Record<string, Object>;
+        const realError: Object = hilogKit['error'];
+        const errors: string[] = [];
+        hilogKit['error'] = (_domain: number, _tag: string, _format: string, message: string): void => {
+          errors.push(message);
+        };
+        FlashcatLog.setEnabled(false); // the default: only what the integrator must see is logged
+        const ctx: common.Context = fakeContext();
+        const filesDir: string = (ctx as Object as Record<string, Object>)['filesDir'] as string;
+        // A feature dir an earlier launch left: the upload extension would open it.
+        fileIo.mkdirSync(`${filesDir}/flashcat/rum`, true);
+        const name: string = `hs-missing-${instanceSeq++}`;
+        const config: Configuration = new ConfigurationBuilder('token', 'prod').build();
+        let threw: boolean = false;
+        let errorsAfterInit: number = -1;
+        let errorsAfterExtension: number = -1;
+        let started: boolean = true;
+        let written: boolean = true;
+        native['unitTestMissing'] = true;
+        try {
+          // Persists GRANTED for the extension; initialize alone stores nothing.
+          Flashcat.initialize(ctx, config, TrackingConsent.GRANTED, name);
+          Flashcat.stopInstance(name);
+          errorsAfterInit = errors.length;
+          Flashcat.initializeForDeferredUpload(ctx, config, name);
+          errorsAfterExtension = errors.length;
+          Flashcat.stopInstance(name);
+          const core: SdkCore = Flashcat.initialize(ctx, config, TrackingConsent.GRANTED, name) as SdkCore;
+          core.registerFeature(new NoopFeature());
+          core.registerFeature(new FaultyFeature('crash', false, false));
+          started = core.getFeature('rum') !== null || core.getFeature('crash') !== null;
+          written = write(core as Object as FlashcatCore, { 'type': 'action' });
+          Flashcat.stopInstance(name);
+        } catch (_e) {
+          threw = true;
+        } finally {
+          native['unitTestMissing'] = false;
+          hilogKit['error'] = realError;
+        }
+        expect(threw).assertFalse();
+        expect(errorsAfterInit).assertEqual(0);
+        expect(errorsAfterExtension).assertEqual(1); // the upload extension reports it too
+        expect(errors.length).assertEqual(1); // once per process, not once per feature
+        expect(errors[0].includes('libflashcat_storage.so could not be loaded: the SDK records nothing')).assertTrue();
+        expect(started).assertFalse();
+        expect(written).assertFalse();
+        expect(fileIo.listFileSync(`${filesDir}/flashcat/rum`).length).assertEqual(0);
+        // Negative control: with the library back, the same feature starts and stores.
+        const core: SdkCore = Flashcat.initialize(ctx, config, TrackingConsent.GRANTED, name) as SdkCore;
+        core.registerFeature(new NoopFeature());
+        expect(write(core as Object as FlashcatCore, { 'type': 'action' })).assertTrue();
+        Flashcat.stopInstance(name);
       });
 
     it('aClaimedBatchIsHandedBackWhenTheUploadThrows',

@@ -7,6 +7,11 @@
   enable
   startView
   stopView
+  addViewLoadingTime
+  reportAppFullyDisplayed
+  addViewAttributes
+  removeViewAttributes
+  addTiming
   addAction
   startAction
   stopAction
@@ -14,11 +19,16 @@
   stopResource
   stopResourceWithError
   addError
+  startFeatureOperation
+  succeedFeatureOperation
+  failFeatureOperation
   addAttribute
   removeAttribute
   getAttributes
   clearAttributes
   getCurrentSessionId
+  setForcedSession
+  getRemoteConfig
   stopSession
   startViewTracking
   stopViewTracking

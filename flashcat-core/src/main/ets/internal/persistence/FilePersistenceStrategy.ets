@@ -1,56 +1,52 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import storage from 'libflashcat_storage.so';
 import { FlashcatLog } from '../FlashcatLog';
 import { BatchSize } from '../../config/Batching';
 
-const MAX_BATCH_BYTES: number = 512 * 1024;       // roll the active file past this size (UTF-8 bytes)
-// …or this age, so events don't linger. Fallback for direct construction only;
-// every production caller passes Configuration.batchSize. Kept equal to the
-// configured default so an omitted argument cannot silently change behaviour.
+// A batch (and a segment) holds at most this many UTF-8 bytes of event lines.
+const MAX_BATCH_BYTES: number = 512 * 1024;
+// Fallback for direct construction only; every production caller passes
+// Configuration.batchSize. Kept equal to the configured default so an omitted
+// argument cannot silently change behaviour.
 const DEFAULT_BATCH_AGE_MS: number = BatchSize.MEDIUM;
-const MAX_TOTAL_BYTES: number = 4 * 1024 * 1024;  // disk quota per feature (oldest-evicted)
+export const MAX_TOTAL_BYTES: number = 4 * 1024 * 1024;  // disk quota per feature (oldest-evicted)
 // File-count quota per feature: a sanity bound only. The byte quota is the one
 // that binds — at 200 a device offline for half an hour hit the count with
 // <1 MB on disk and started discarding its oldest events.
 const MAX_BATCH_COUNT: number = 1000;
-// How long the in-memory quota accounting goes without re-listing the
-// directory (the deferred-upload process also deletes and claims batches).
-const QUOTA_RESCAN_MS: number = 60 * 1000;
-// How often an idle drain looks for orphaned claims (they are recoverable only
-// after UPLOADING_RECOVERY_AGE_MS anyway).
-const CLAIM_RECOVERY_INTERVAL_MS: number = 60 * 1000;
+// How often a drain looks for orphaned claims and for segments left by a
+// process that died (claims are recoverable only after UPLOADING_RECOVERY_AGE_MS
+// anyway).
+const SWEEP_INTERVAL_MS: number = 60 * 1000;
 // Batches older than this are deleted instead of uploaded: the intake discards
 // events older than 24 h per-event (isDateOK) while still returning 2xx, so
 // uploading them is silent loss plus wasted traffic. Kept below 24 h for margin.
 const MAX_BATCH_RETENTION_MS: number = 23 * 60 * 60 * 1000;
 // A single event may not exceed one batch — an oversized event would produce an
 // undeliverable batch (intake body cap) that then gets DROPped whole.
+// Counted with its newline.
 export const MAX_EVENT_BYTES: number = MAX_BATCH_BYTES;
 const BATCH_PREFIX: string = 'batch-';
 const BATCH_SUFFIX: string = '.ndjson';
 const UPLOADING_SUFFIX: string = '.uploading';
+// A batch being written by a seal, renamed to its final name once complete.
+const TMP_SUFFIX: string = '.tmp';
 const UPLOADING_RECOVERY_AGE_MS: number = 10 * 60 * 1000;
-// A batch created by ANOTHER process may still be that process's active file
-// (appended without any cross-process lock). Owners never append to a file older
-// than their roll window (shouldRoll opens a new one), so a foreign batch becomes
-// safe to claim once it is past the roll age plus slack for an in-flight append.
-//
-// The window is per-process configuration, and the main process and the deferred
-// upload extension build their Configuration independently — nothing makes the
-// two agree. Deriving the guard from THIS instance's window therefore loses data
-// whenever they diverge: a main process on LARGE is still appending to a batch an
-// extension on SMALL already considers claimable, and the claim renames the file
-// out from under it. So the guard uses the LARGEST window any process could have
-// been configured with, which is safe for every combination. Only cross-process
-// claims wait this long; a process always claims its own batches on its own
-// window.
-const FOREIGN_CLAIM_SLACK_MS: number = 2000;
-const FOREIGN_CLAIM_MIN_AGE_MS: number = BatchSize.LARGE;
 const PENDING_DIR: string = 'pending';
-const PENDING_FILE: string = 'pending.ndjson';
-// The pre-consent buffer is a single append-only file; without a cap an app that
-// stays PENDING grows it without limit (keep-alive alone is ~240 KB/h).
-const MAX_PENDING_BYTES: number = 4 * 1024 * 1024;
+// The single pre-consent file earlier versions appended to; migrated before the
+// pending batches, which are newer.
+const LEGACY_PENDING_FILE: string = 'pending.ndjson';
+// Created in a directory by the native recovery (FC_RECOVER_LOCK, segment_store.c).
+const RECOVER_LOCK_FILE: string = 'recover.lock';
+// Without a cap an app that stays PENDING keeps pre-consent data without limit
+// (keep-alive alone is ~240 KB/h). Past it the oldest pending batches go.
+export const MAX_PENDING_BYTES: number = 4 * 1024 * 1024;
+// Runs of the pending directory's recovery that find its lock kept before the
+// recovery is given up on, each having waited for it ~200 ms (FC_LOCK_RETRIES,
+// napi_init.c). A process frozen while it recovers keeps it for as long as it
+// is frozen; uploads and the migration wait for the recovery meanwhile.
+const PENDING_RECOVERY_ATTEMPTS: number = 3;
 
 export interface Batch {
   batchId: string;   // the file name
@@ -59,40 +55,148 @@ export interface Batch {
   eventCount: number;
 }
 
+/** What libflashcat_storage's append returns (fc_result). */
+enum AppendResult {
+  OK = 0,
+  TOO_LARGE = 1,
+  NO_SPACE = 2,
+  INVALID = 3
+}
+
 export interface UploadPersistence {
+  /**
+   * The recovery of dead processes' segments a drain has to let finish before
+   * it claims anything, or null when there is none. Starts the periodic one
+   * when it is due.
+   */
+  recovery(): Promise<void> | null;
   readNextBatch(): Batch | null;
   deleteBatch(batchId: string): void;
   restoreBatch(batch: Batch): void;
 }
 
+/** One run of the native recovery of a directory, on a worker thread (fcRecoverStart). */
+class Recovery {
+  handle: Object | null = null;
+  readonly done: Promise<void>;
+  private settle: () => void = () => {};
+
+  constructor() {
+    this.done = new Promise<void>((resolve: () => void) => {
+      this.settle = resolve;
+    });
+  }
+
+  finish(): void {
+    this.handle = null;
+    this.settle();
+  }
+
+  /** It seals nothing more once this returns (waits for a segment being sealed at most); done still settles. */
+  cancel(): void {
+    if (this.handle !== null) {
+      storage.fcRecoverCancel(this.handle);
+    }
+  }
+}
+
 /**
- * Disk-backed event batching, per feature. Granted events go to the main dir as
- * NDJSON batch files; the active file is rolled (closed) on size/age, or on demand
- * (forceFlush / flush). PENDING (pre-consent) events buffer in a separate `pending/`
- * file, migrated into the main dir on GRANTED or wiped on NOT_GRANTED. A disk quota
- * evicts the oldest batches. Mirrors Android's FilePersistenceStrategy + consent dirs.
+ * Disk-backed event batching, per feature.
+ *
+ * Events are appended to memory-mapped segment files by libflashcat_storage
+ * (see segment_store.h): a write is a copy into the page cache, so an event is
+ * on its way to disk when write returns, and a process killed right after it
+ * loses nothing. A segment holds one batch; it is sealed — written out as a
+ * `batch-<createdMs>-<seq>-<rand>.ndjson` file — when full, when older than the
+ * batch window, or on demand (rollActive, a force-rolled write). Only sealed
+ * batches are visible to the drain. A force-rolled write (an error) does not
+ * seal on the caller's thread: it asks the next drain, which the writer
+ * triggers right away, to seal the segment first, so a burst of them shares
+ * one batch.
+ *
+ * Segments left by a process that died are sealed by a recovery that runs on
+ * a native worker thread, never on the caller's: one starts when an instance
+ * is constructed (for the pre-consent directory: when its store is opened or
+ * its data is about to migrate), and once a minute from the drain. A drain
+ * claims nothing while one is running, and the pre-consent data migrates only
+ * after its directory's recovery, so a dead process's events still go first.
+ * A segment its process still holds is never touched. Construction does no
+ * file-system work on the calling thread.
+ *
+ * Upload order: the intake keeps the last view update to ARRIVE, so batches
+ * must be uploaded in the order their events were written. Segments are sealed
+ * in the order they were filled and batch names sort in that order, so a
+ * process claims batches by name. That orders the claims of one drainer only:
+ * the main process and the upload extension can claim consecutive batches and
+ * upload them concurrently, so arrival order across them is not guaranteed.
+ *
+ * PENDING (pre-consent) events go to a second segment store under `pending/`,
+ * migrated into the main one on GRANTED or wiped on NOT_GRANTED. A disk quota
+ * evicts the oldest batches. Mirrors Android's FilePersistenceStrategy +
+ * consent dirs.
  */
 export class FilePersistenceStrategy implements UploadPersistence {
+  // The missing native library is reported once per process, not per feature.
+  private static nativeLibraryReported: boolean = false;
+
+  /**
+   * Whether libflashcat_storage.so was loaded. When the HAP leaves it out (an
+   * ABI filter, a packaging rule) the import is undefined and every storage
+   * call would throw: callers check this first and start nothing. The first
+   * miss is logged whatever the log level, since the SDK then records nothing.
+   */
+  static nativeLibraryLoaded(): boolean {
+    if (storage !== undefined && storage !== null && typeof storage.fcOpen === 'function') {
+      return true;
+    }
+    if (!FilePersistenceStrategy.nativeLibraryReported) {
+      FilePersistenceStrategy.nativeLibraryReported = true;
+      FlashcatLog.usage('the native storage library libflashcat_storage.so could not be loaded: the SDK records ' +
+        'nothing. It ships inside @flashcatcloud/core for arm64-v8a and x86_64; check that the app packages it ' +
+        'for the device\'s ABI (the HAP\'s ABI filters in build-profile.json5).');
+    }
+    return false;
+  }
+
   private readonly rootDir: string;
   private readonly pendingDir: string;
-  private activeName: string | null = null;   // basename of the active main batch file
-  private activeCreatedMs: number = 0;
-  private activeBytes: number = 0;
-  // Batch files THIS instance created: always safe to claim regardless of age
-  // (their roll state is known locally). Bounded by the file-count quota.
-  private readonly ownNames: Set<string> = new Set<string>();
-  private pendingBytes: number = -1;          // -1 = not yet read from disk
-  // Quota accounting without a directory scan per batch: bytes per batch file
-  // (plain or claimed), kept from this instance's own writes and reconciled
-  // with the directory at most every QUOTA_RESCAN_MS. It can only over-count
-  // between rescans (another process deleted something), which evicts early —
-  // the safe direction.
-  private sizes: Map<string, number> = new Map<string, number>();
-  private quotaScannedMs: number = 0;
-  private claimsRecoveredMs: number = 0;
-  private seq: number = 0;
-  /** Roll window for the active batch; see Configuration.batchSize. */
+  /** Roll window for the segment being written; see Configuration.batchSize. */
   private readonly batchAgeMs: number;
+  // The native segment stores, opened by the first write: the upload extension
+  // only drains, and must not hold segments of its own. The pending one is
+  // closed once consent is decided, which releases its segment locks.
+  private writer: Object | null = null;
+  private pendingWriter: Object | null = null;
+  // Set by close() (SDK stop): writes are refused from then on, and no store
+  // is opened again — a writer the host kept would otherwise hold segments
+  // and a background thread that nothing releases.
+  private closed: boolean = false;
+  // A store could not be opened: not tried again before the next drain or
+  // flush, instead of on every event.
+  private openFailed: boolean = false;
+  // A force-rolled event was written: the next drain seals the segment first.
+  private rollDue: boolean = false;
+  // Quota accounting without a stat per batch per drain: bytes per batch file
+  // (plain or claimed), kept across drains and reconciled with each listing.
+  private sizes: Map<string, number> = new Map<string, number>();
+  // When the last recovery of rootDir started; 0 until the first drain has
+  // restored the claims a killed upload left.
+  private sweptMs: number = 0;
+  // Recoveries in flight, of rootDir and of pendingDir.
+  private recovering: Recovery | null = null;
+  private pendingRecovering: Recovery | null = null;
+  // A recovery of pendingDir has completed, or was given up on, in this instance.
+  private pendingRecovered: boolean = false;
+  // Runs of the pending directory's recovery under way so far.
+  private pendingAttempts: number = 0;
+  // GRANTED, and the pre-consent data waits for its recovery before it
+  // migrates: until then events are written after it, to the pending store.
+  private migrationDue: boolean = false;
+  // Characters written since the quota was last enforced. Writes enforce it
+  // once per segment's worth: the drain alone does not while uploads back off
+  // or the device is offline, and batches would pile up past the quota.
+  private writtenSinceQuota: number = 0;
+  private pendingWrittenSinceTrim: number = 0;
 
   constructor(context: common.Context, featureName: string, batchAgeMs: number = DEFAULT_BATCH_AGE_MS) {
     this.batchAgeMs = batchAgeMs;
@@ -100,235 +204,387 @@ export class FilePersistenceStrategy implements UploadPersistence {
     this.rootDir = `${filesDir}/flashcat/${featureName}`;
     this.pendingDir = `${this.rootDir}/${PENDING_DIR}`;
     FlashcatLog.d(`persistence[${featureName}]: filesDir=${filesDir} rootDir=${this.rootDir}`);
-    this.ensureDir(this.rootDir);
-    this.restoreUploadingBatches();
+    // Nothing is read here: construction runs on the host's main thread when a
+    // feature is enabled. Segments a killed process left are sealed on a worker
+    // thread, starting now, whatever the consent and however soon this process
+    // dies after it; the drain waits for that before it claims anything. A
+    // recovered segment keeps the name its process gave it, older than any
+    // batch of this one, so it still uploads first. Stale claims and the quota
+    // bookkeeping are left to the first drain. The stores create their
+    // directory when they are opened.
+    this.recovering = this.recoverInBackground(this.rootDir, false);
   }
 
-  private ensureDir(dir: string): void {
-    // accessSync can THROW (not return false) when the path is missing on some
-    // HarmonyOS versions, so never gate mkdir on it. Create recursively and treat
-    // an "already exists" failure as success.
-    let exists: boolean = false;
+  /**
+   * Starts a recovery of the main or the pending directory on a worker thread.
+   * When it is done, on this thread: what it sealed is brought within its
+   * quota, and pre-consent data waiting for it migrates. Null when it could
+   * not be started (then nothing waits for it; the next one is a minute away,
+   * or the next migration).
+   */
+  private recoverInBackground(dir: string, pending: boolean): Recovery | null {
+    const recovery: Recovery = new Recovery();
+    let handle: Object | null = null;
     try {
-      exists = fs.accessSync(dir);
-    } catch (_a) {
-      exists = false;
-    }
-    if (exists) {
-      return;
-    }
-    try {
-      fs.mkdirSync(dir, true); // recursive: creates intermediate dirs too
+      handle = storage.fcRecoverStart(dir, (recovered: number) => {
+        recovery.finish();
+        try {
+          this.recovered(recovery, pending, recovered);
+        } catch (e) {
+          FlashcatLog.e(`persist: after recovery: ${e instanceof Error ? e.message : 'error'}`);
+        }
+      });
     } catch (_e) {
-      // Possibly created concurrently / already present — verify, else log.
-      let ok: boolean = false;
-      try {
-        ok = fs.accessSync(dir);
-      } catch (_v) {
-        ok = false;
+      handle = null;
+    }
+    if (handle === null) {
+      FlashcatLog.e(`persist: cannot start the recovery of ${dir}`);
+      return null;
+    }
+    recovery.handle = handle;
+    return recovery;
+  }
+
+  private recovered(recovery: Recovery, pending: boolean, sealed: number): void {
+    if (pending) {
+      if (this.pendingRecovering !== recovery) {
+        return; // cancelled by a wipe or close
       }
-      if (!ok) {
-        FlashcatLog.e(`ensureDir failed for ${dir}`);
+      this.pendingRecovering = null;
+      if (sealed < 0 && this.pendingAttempts < PENDING_RECOVERY_ATTEMPTS) {
+        // Another recovery of it kept the lock: usually one of this process
+        // that is ending (a cancelled one). Look again rather than migrate
+        // past segments not sealed yet.
+        this.pendingAttempts += 1;
+        this.pendingRecovering = this.recoverInBackground(this.pendingDir, true);
+        if (this.pendingRecovering !== null) {
+          return;
+        }
+      }
+      if (sealed < 0) {
+        // Still kept (another process holds it, frozen mid-recovery), or no
+        // run could be started: given up on, as a recovery of rootDir is.
+        // What it would have sealed stays in the directory, which is then
+        // not removed, for the next launch; uploads and the migration go on.
+        FlashcatLog.e(`persist: the recovery of ${this.pendingDir} is left for the next launch`);
+      }
+      this.pendingRecovered = true;
+      if (this.migrationDue) {
+        this.migratePending();
+      } else if (sealed > 0) {
+        this.trimPending();
+      }
+    } else if (this.recovering === recovery) {
+      this.recovering = null;
+      if (sealed > 0) {
+        this.listWithinQuota();
       }
     }
+  }
+
+  /** Stops the recoveries in flight: once this returns they seal nothing more. */
+  private cancelRecovery(pending: boolean): void {
+    const recovery: Recovery | null = pending ? this.pendingRecovering : this.recovering;
+    if (pending) {
+      this.pendingRecovering = null;
+    } else {
+      this.recovering = null;
+    }
+    recovery?.cancel();
+  }
+
+  recovery(): Promise<void> | null {
+    if (this.recovering === null && !this.closed) {
+      const now: number = Date.now();
+      if (this.sweptMs === 0) {
+        // First drain: the constructor's recovery is done. Claims an upload
+        // killed in flight left are restored before anything is claimed.
+        this.sweptMs = now;
+        this.restoreUploadingBatches();
+      } else if (now - this.sweptMs >= SWEEP_INTERVAL_MS) {
+        // Then once a minute: segments of a process that died since (a main
+        // process, seen from the upload extension), and claims gone stale.
+        this.sweptMs = now;
+        this.restoreUploadingBatches();
+        this.recovering = this.recoverInBackground(this.rootDir, false);
+      }
+    }
+    // Pre-consent data waiting for its recovery to migrate goes before what
+    // this process has written since: a drain waits for that one too.
+    const pending: Promise<void> | null = this.pendingRecovering !== null ? this.pendingRecovering.done : null;
+    if (this.recovering === null) {
+      return pending;
+    }
+    return pending === null ? this.recovering.done : Promise.all([this.recovering.done, pending]).then(() => {});
   }
 
   // ---- main (granted) writes ----
 
-  /** Append one serialized event. When forceRoll, close the file immediately so it
-   *  becomes drainable on the next scheduler tick (used for error/crash events). */
+  /**
+   * Append one serialized event (without its newline). True when it is in a
+   * segment, which survives the process being killed. When forceRoll, the
+   * next drain seals the segment before it reads, so the event is drainable on
+   * the next scheduler tick (used for error/crash events). The seal is left to
+   * that drain, off this call: the events of a burst share one batch. False
+   * after close().
+   */
   write(serializedEvent: string, forceRoll: boolean = false): boolean {
-    const line: string = serializedEvent + '\n';
-    // Account in UTF-8 bytes (what actually lands on disk / on the wire), not
-    // UTF-16 code units — for CJK content the difference is ~3× and pushed real
-    // batch sizes past the intake body cap.
-    const lineBytes: number = FilePersistenceStrategy.utf8Length(line);
-    if (lineBytes > MAX_EVENT_BYTES) {
-      FlashcatLog.e(`persist.write: dropped oversized event (${lineBytes} bytes > ${MAX_EVENT_BYTES})`);
+    if (this.migrationDue) {
+      // After the pre-consent data, which migrates once it is recovered; this
+      // event then migrates with it.
+      return this.writePending(serializedEvent);
+    }
+    const writer: Object | null = this.openWriter();
+    if (writer === null || !FilePersistenceStrategy.appended(writer, serializedEvent, 'persist.write')) {
       return false;
     }
-    const now: number = Date.now();
-    if (this.activeName === null || this.shouldRoll(now, lineBytes)) {
-      this.openNewActive(now);
-    }
-    const name: string = this.activeName as string;
-    let ok: boolean = FilePersistenceStrategy.append(`${this.rootDir}/${name}`, line);
-    if (!ok) {
-      // Self-heal a directory removed underneath us, then try once more —
-      // checking for it before every write cost a syscall per event.
-      this.ensureDir(this.rootDir);
-      ok = FilePersistenceStrategy.append(`${this.rootDir}/${name}`, line);
-    }
-    if (ok) {
-      this.activeBytes += lineBytes;
-      this.sizes.set(name, (this.sizes.get(name) ?? 0) + lineBytes);
-    } else {
-      this.ownNames.delete(name); // the file may not exist — don't track it
-      if (this.activeBytes === 0) {
-        this.sizes.delete(name); // nothing landed: no batch to account for
-      }
-      this.activeName = null;
-      this.activeBytes = 0;
-    }
-    FlashcatLog.d(`persist.write: ok=${ok} forceRoll=${forceRoll} batch=${name} dir=${this.rootDir}`);
     if (forceRoll) {
-      this.activeName = null; // close so the just-written event is immediately drainable
+      this.rollDue = true;
     }
-    return ok;
+    this.writtenSinceQuota += serializedEvent.length + 1;
+    if (this.writtenSinceQuota >= MAX_BATCH_BYTES) {
+      this.writtenSinceQuota = 0;
+      this.listWithinQuota();
+    }
+    return true;
   }
 
-  /** Close the active file so buffered events become drainable (flush on background/stop). */
+  /** Seal the segment being written so its events become drainable (background/stop/flush). */
   rollActive(): void {
-    this.activeName = null;
+    this.openFailed = false;
+    this.rollDue = false;
+    if (this.writer !== null) {
+      storage.fcSeal(this.writer, false);
+    }
   }
 
-  private shouldRoll(now: number, incomingBytes: number): boolean {
-    return (this.activeBytes + incomingBytes) > MAX_BATCH_BYTES
-      || (now - this.activeCreatedMs) > this.batchAgeMs;
+  /**
+   * SDK stop: seal what was written and release both native stores — their
+   * background threads, spare segments and locks — so that a later instance
+   * on the same directory can recover whatever could not be sealed. Writes
+   * after this are refused: the stopped SDK opens no store again.
+   */
+  close(): void {
+    this.closed = true;
+    this.rollDue = false;
+    this.cancelRecovery(false);
+    this.cancelRecovery(true);
+    if (this.writer !== null) {
+      storage.fcClose(this.writer);
+      this.writer = null;
+    }
+    if (this.pendingWriter !== null) {
+      storage.fcClose(this.pendingWriter);
+      this.pendingWriter = null;
+    }
   }
 
-  private openNewActive(now: number): void {
-    this.enforceQuota();
-    this.seq += 1;
-    const rand: number = Math.floor(Math.random() * 1e6);
-    this.activeName = `${BATCH_PREFIX}${now}-${this.seq}-${rand}${BATCH_SUFFIX}`;
-    this.activeCreatedMs = now;
-    this.activeBytes = 0;
-    this.ownNames.add(this.activeName);
-    this.sizes.set(this.activeName, 0);
+  private openWriter(): Object | null {
+    if (this.writer === null) {
+      this.writer = this.openStore(this.rootDir);
+    }
+    return this.writer;
+  }
+
+  /** A new store on dir; null after close(), or until the next drain or flush once opening failed. */
+  private openStore(dir: string): Object | null {
+    if (this.closed || this.openFailed) {
+      return null;
+    }
+    const store: Object | null = storage.fcOpen(dir, MAX_BATCH_BYTES, this.batchAgeMs);
+    if (store === null) {
+      this.openFailed = true;
+      FlashcatLog.e(`persist: cannot open the segment store in ${dir}`);
+    }
+    return store;
+  }
+
+  private static appended(writer: Object, serializedEvent: string, what: string): boolean {
+    const result: number = storage.fcAppend(writer, serializedEvent);
+    if (result === AppendResult.OK) {
+      return true;
+    }
+    if (result === AppendResult.TOO_LARGE) {
+      FlashcatLog.e(`${what}: dropped oversized event (> ${MAX_EVENT_BYTES} bytes)`);
+    } else if (result === AppendResult.NO_SPACE) {
+      FlashcatLog.e(`${what}: dropped event, no disk space for a segment (${storage.fcDropped(writer)} dropped)`);
+    } else {
+      FlashcatLog.e(`${what}: dropped event, invalid store handle or event`);
+    }
+    return false;
   }
 
   // ---- pending (pre-consent) buffer ----
 
   writePending(serializedEvent: string): boolean {
-    this.ensureDir(this.pendingDir);
-    const line: string = serializedEvent + '\n';
-    const lineBytes: number = FilePersistenceStrategy.utf8Length(line);
-    if (lineBytes > MAX_EVENT_BYTES) {
+    if (this.pendingWriter === null) {
+      this.pendingWriter = this.openStore(this.pendingDir);
+      if (this.pendingWriter === null) {
+        return false;
+      }
+      // What a process that died before consent was decided left here is
+      // sealed and brought within MAX_PENDING_BYTES, off this thread: each
+      // launch takes care of the launches before it.
+      this.recoverPending();
+    }
+    if (!FilePersistenceStrategy.appended(this.pendingWriter, serializedEvent, 'persist.writePending')) {
       return false;
     }
-    const path: string = `${this.pendingDir}/${PENDING_FILE}`;
-    if (this.pendingBytes < 0) {
-      this.pendingBytes = FilePersistenceStrategy.sizeOf(path); // lazy init from disk
+    // Once per segment's worth, as write() does for the main quota.
+    this.pendingWrittenSinceTrim += serializedEvent.length + 1;
+    if (this.pendingWrittenSinceTrim >= MAX_BATCH_BYTES) {
+      this.pendingWrittenSinceTrim = 0;
+      this.trimPending();
     }
-    if (this.pendingBytes + lineBytes > MAX_PENDING_BYTES) {
-      // Evict the OLDEST half. Dropping the incoming write kept the stalest
-      // data (which the intake will discard as >24 h anyway) and lost exactly
-      // the events that would still be deliverable on a late GRANT.
-      this.trimPendingOldest(path);
-      if (this.pendingBytes + lineBytes > MAX_PENDING_BYTES) {
-        return false; // single line larger than half the cap — give up
-      }
-    }
-    const ok: boolean = FilePersistenceStrategy.append(path, line);
-    if (ok) {
-      this.pendingBytes += lineBytes;
-    }
-    return ok;
+    return true;
   }
 
   /**
-   * GRANTED transition: move buffered pending events into the main dir, split
-   * into normally-sized batches (one giant batch would exceed the intake body
-   * cap and be DROPped whole). Batches are written BEFORE the pending file is
-   * unlinked, so a crash mid-migration duplicates at most, never loses.
+   * GRANTED transition: move the pre-consent events into the main store, after
+   * every event written before them and before every event written after.
+   * Each pending batch is deleted only once all its events are appended, so a
+   * kill or a full disk mid-migration duplicates at most, never loses: what is
+   * left is migrated on the next grant.
+   *
+   * Also runs when a feature is enabled under GRANTED, on the host's main
+   * thread, to settle what an earlier launch left before consent was decided.
+   * The pending directory exists only while it may hold something — it is
+   * removed once everything is migrated — so in the usual case this costs one
+   * check that it is not there.
+   *
+   * The data migrates only once the pending directory's recovery is done, so
+   * that a dead process's pre-consent events are in it. Until then this
+   * returns at once, and events written meanwhile go to the pending store,
+   * after the pre-consent ones; they migrate with them when the recovery
+   * completes (on this thread).
    */
   migratePending(): void {
-    const path: string = `${this.pendingDir}/${PENDING_FILE}`;
-    try {
-      if (!fs.accessSync(path)) {
-        return;
+    if (this.pendingRecovering !== null) {
+      this.migrationDue = true;
+      return;
+    }
+    if (!this.pendingRecovered) {
+      if (this.pendingWriter === null && !FilePersistenceStrategy.exists(this.pendingDir)) {
+        return; // nothing was written before consent, or all of it is migrated
       }
-      const data: string = fs.readTextSync(path);
-      if (data.length > 0) {
-        // Age-filter: migrated batches are named with TODAY's timestamp, so the
-        // 23 h batch age-out can never catch stale pending events — and the
-        // intake 2xx-discards >24 h events. Uploading them is pure waste.
-        const cutoffMs: number = Date.now() - MAX_BATCH_RETENTION_MS;
-        const lines: string[] = data.split('\n')
-          .filter((l: string) => l.length > 0)
-          .filter((l: string) => {
-            const dateMs: number = FilePersistenceStrategy.eventDateMs(l);
-            return dateMs === 0 || dateMs >= cutoffMs; // unparseable → keep
-          });
-        let chunk: string[] = [];
-        let chunkBytes: number = 0;
-        for (const l of lines) {
-          const bytes: number = FilePersistenceStrategy.utf8Length(l) + 1;
-          if (chunk.length > 0 && chunkBytes + bytes > MAX_BATCH_BYTES) {
-            this.writeMigratedBatch(chunk);
-            chunk = [];
-            chunkBytes = 0;
+      this.recoverPending();
+      // Left for the next grant when no recovery could be started.
+      this.migrationDue = this.pendingRecovering !== null;
+      return;
+    }
+    this.migrationDue = false;
+    if (this.pendingWriter !== null) {
+      // Sealed and unlocked: a segment whose seal failed is now recoverable.
+      storage.fcClose(this.pendingWriter);
+      this.pendingWriter = null;
+      // Only this process's own segments can be left (dead ones were recovered
+      // already): one whose seal just failed.
+      storage.fcRecover(this.pendingDir);
+    } else if (!FilePersistenceStrategy.exists(this.pendingDir)) {
+      return;
+    }
+    const names: string[] = this.trimPending();
+    if (names.length === 0) {
+      this.removePendingDirIfEmpty();
+      return;
+    }
+    const writer: Object | null = this.openWriter();
+    if (writer === null) {
+      return;
+    }
+    // Age-filter: the intake 2xx-discards >24 h events. Uploading them is pure waste.
+    const cutoffMs: number = Date.now() - MAX_BATCH_RETENTION_MS;
+    for (const name of names) {
+      const path: string = `${this.pendingDir}/${name}`;
+      let migrated: boolean = true;
+      try {
+        for (const line of FilePersistenceStrategy.completeLines(fs.readTextSync(path))) {
+          const dateMs: number = FilePersistenceStrategy.eventDateMs(line);
+          // unparseable → keep; a line larger than a batch can never be stored
+          if ((dateMs === 0 || dateMs >= cutoffMs) && storage.fcAppend(writer, line) === AppendResult.NO_SPACE) {
+            migrated = false;
+            break;
           }
-          chunk.push(l);
-          chunkBytes += bytes;
         }
-        if (chunk.length > 0) {
-          this.writeMigratedBatch(chunk);
+        if (migrated) {
+          fs.unlinkSync(path);
         }
+      } catch (_e) {
+        migrated = false; // a batch that cannot be read or deleted is tried again on the next grant
       }
-      FilePersistenceStrategy.removeOrTruncate(path);
-      this.pendingBytes = 0;
-    } catch (_e) {
-      // best-effort
+      if (!migrated) {
+        FlashcatLog.e(`persist.migratePending: ${name} kept for the next grant`);
+        break;
+      }
+    }
+    // Uploadable now, as they were collected long enough ago.
+    storage.fcSeal(writer, false);
+    this.removePendingDirIfEmpty();
+  }
+
+  /** Starts the recovery of the pending directory, unless one is running. */
+  private recoverPending(): void {
+    if (this.pendingRecovering === null && !this.closed) {
+      this.pendingAttempts = 1;
+      this.pendingRecovering = this.recoverInBackground(this.pendingDir, true);
     }
   }
 
   /**
-   * The migrated batches are already written when this runs, so the pending
-   * file MUST not survive with content: a failed unlink would re-migrate every
-   * event on the next GRANTED settle (unbounded duplication). Fall back to
-   * truncating in place when the unlink itself fails.
+   * Removes the pending directory when nothing but the recovery lock is left in
+   * it: no batch kept for the next grant, no segment that could not be sealed.
+   * Its absence is what lets the next launch skip migratePending's work.
+   *
+   * The lock file is deleted first, then the empty directory: no recursive
+   * delete is relied on. Deleting the lock is safe here: the upload extension
+   * never recovers the pending directory, and no recovery of this process is
+   * running — this runs after it completed (or was given up on), with the
+   * synchronous one above already done. Another process's, which kept the
+   * lock, has nothing to seal in a directory holding nothing else. When the
+   * directory cannot be removed (a file appeared in it meanwhile) it stays,
+   * without its lock file, which the next recovery creates again; the next
+   * grant looks again.
    */
-  private static removeOrTruncate(path: string): void {
+  private removePendingDirIfEmpty(): void {
     try {
-      fs.unlinkSync(path);
-      return;
-    } catch (_unlinkErr) {
-      // fall through to truncate
-    }
-    try {
-      const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
-      fs.closeSync(file);
-    } catch (_truncErr) {
-      FlashcatLog.e('persist.migrate: pending file could not be removed or truncated');
-    }
-  }
-
-  private writeMigratedBatch(lines: string[]): void {
-    this.enforceQuota(); // migration must not bypass the per-feature disk cap
-    const now: number = Date.now();
-    this.seq += 1;
-    const rand: number = Math.floor(Math.random() * 1e6);
-    const name: string = `${BATCH_PREFIX}${now}-${this.seq}-${rand}${BATCH_SUFFIX}`;
-    // Own batch: without this the foreign-claim age gate blocks the migrated
-    // batch from our own drain for the roll-age window.
-    this.ownNames.add(name);
-    const content: string = lines.join('\n') + '\n';
-    if (FilePersistenceStrategy.append(`${this.rootDir}/${name}`, content)) {
-      this.sizes.set(name, FilePersistenceStrategy.utf8Length(content));
-    }
-  }
-
-  /** Rewrite the pending file keeping only the newer half of its lines. */
-  private trimPendingOldest(path: string): void {
-    try {
-      const data: string = fs.readTextSync(path);
-      const lines: string[] = data.split('\n').filter((l: string) => l.length > 0);
-      const kept: string[] = lines.slice(Math.ceil(lines.length / 2));
-      const content: string = kept.length > 0 ? kept.join('\n') + '\n' : '';
-      const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC | fs.OpenMode.CREATE);
-      try {
-        if (content.length > 0) {
-          fs.writeSync(file.fd, content);
-        }
-      } finally {
-        fs.closeSync(file);
+      const names: string[] = fs.listFileSync(this.pendingDir);
+      if (!names.every((n: string) => n === RECOVER_LOCK_FILE)) {
+        return;
       }
-      this.pendingBytes = FilePersistenceStrategy.utf8Length(content);
+      if (names.length > 0) {
+        fs.unlinkSync(`${this.pendingDir}/${RECOVER_LOCK_FILE}`);
+      }
+      fs.rmdirSync(this.pendingDir);
     } catch (_e) {
-      // best-effort — the size guard above still prevents unbounded growth
+      // Kept: the next grant looks again.
     }
+  }
+
+  /**
+   * The pending batches in write order — the legacy file first — after
+   * deleting the oldest of them beyond MAX_PENDING_BYTES. Dropping incoming
+   * writes instead would keep the stalest data (which the intake discards as
+   * >24 h anyway) and lose exactly the events still deliverable on a late grant.
+   */
+  private trimPending(): string[] {
+    let names: string[];
+    try {
+      names = fs.listFileSync(this.pendingDir).filter((n: string) => n.endsWith(BATCH_SUFFIX)
+        && (n === LEGACY_PENDING_FILE || n.startsWith(BATCH_PREFIX)));
+    } catch (_e) {
+      return [];
+    }
+    names.sort((a: string, b: string) => a === b ? 0
+      : a === LEGACY_PENDING_FILE ? -1 : b === LEGACY_PENDING_FILE ? 1 : (a < b ? -1 : 1));
+    const bytes: number[] = names.map((n: string) => FilePersistenceStrategy.sizeOf(`${this.pendingDir}/${n}`));
+    let total: number = bytes.reduce((sum: number, b: number) => sum + b, 0);
+    let first: number = 0;
+    while (total > MAX_PENDING_BYTES && first < names.length) {
+      FilePersistenceStrategy.unlinkQuietly(`${this.pendingDir}/${names[first]}`);
+      total -= bytes[first];
+      first += 1;
+    }
+    return names.slice(first);
   }
 
   /** Extract the event's epoch-ms `date` without a full JSON parse; 0 = unknown. */
@@ -356,41 +612,49 @@ export class FilePersistenceStrategy implements UploadPersistence {
     return digits > 0 ? value : 0;
   }
 
-  /** NOT_GRANTED transition: discard pre-consent buffer. */
+  /** NOT_GRANTED transition: discard the pre-consent events. */
   wipePending(): void {
-    try {
-      const path: string = `${this.pendingDir}/${PENDING_FILE}`;
-      if (fs.accessSync(path)) {
-        fs.unlinkSync(path);
-      }
-      this.pendingBytes = 0;
-    } catch (_e) {
-      // best-effort
+    // A recovery still running would seal what is deleted below into batches.
+    this.cancelRecovery(true);
+    this.migrationDue = false;
+    if (this.pendingWriter !== null) {
+      storage.fcWipe(this.pendingWriter);
+      storage.fcClose(this.pendingWriter);
+      this.pendingWriter = null;
     }
+    // Segments no live process holds go too — deleted unread: sealing them
+    // first would need disk space, and on a full disk they would survive.
+    storage.fcDiscard(this.pendingDir);
+    this.deleteAll(this.pendingDir, (n: string) => n.endsWith(BATCH_SUFFIX) || n.endsWith(TMP_SUFFIX));
   }
 
   /**
-   * NOT_GRANTED transition: discard EVERYTHING — the pre-consent buffer and the
-   * already-collected batches. The schedulers stop on revocation and even the
+   * NOT_GRANTED transition: discard EVERYTHING — the pre-consent events and
+   * the already-collected ones. The schedulers stop on revocation and even the
    * 23 h age-out runs only from a drain, so without this the refused user's
    * data sat on disk indefinitely.
    */
   wipeAll(): void {
     this.wipePending();
-    this.activeName = null;
-    this.activeBytes = 0;
-    this.ownNames.clear();
+    this.cancelRecovery(false);
+    this.rollDue = false;
+    if (this.writer !== null) {
+      // Released, not kept open: the next write opens a new store.
+      storage.fcWipe(this.writer);
+      storage.fcClose(this.writer);
+      this.writer = null;
+    }
+    // Segments a killed process left go too, unread (see wipePending).
+    storage.fcDiscard(this.rootDir);
     this.sizes.clear(); // every batch goes: nothing left to account for
+    this.deleteAll(this.rootDir, (n: string) => n.startsWith(BATCH_PREFIX)
+      && (n.endsWith(BATCH_SUFFIX) || n.endsWith(UPLOADING_SUFFIX) || n.endsWith(TMP_SUFFIX)));
+  }
+
+  private deleteAll(dir: string, matches: (name: string) => boolean): void {
     try {
-      const names: string[] = fs.listFileSync(this.rootDir)
-        .filter((n: string) => n.startsWith(BATCH_PREFIX)
-          && (n.endsWith(BATCH_SUFFIX) || n.endsWith(UPLOADING_SUFFIX)));
-      for (const name of names) {
-        try {
-          fs.unlinkSync(`${this.rootDir}/${name}`);
-        } catch (_e) {
-          // best-effort
-        }
+      for (const name of fs.listFileSync(dir).filter(matches)) {
+        FilePersistenceStrategy.unlinkQuietly(`${dir}/${name}`);
       }
     } catch (_e) {
       // best-effort
@@ -399,36 +663,34 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   // ---- drain ----
 
-  /** Oldest closed batch ready to upload; ages out the active file first if stale. */
+  /**
+   * Oldest sealed batch ready to upload. Seals the segment being written first
+   * when a force-rolled event is in it, or when it is past its window.
+   */
   readNextBatch(): Batch | null {
+    // Nothing is claimed while a recovery runs (the drain awaits recovery()
+    // first): recovered segments keep the names their process gave them, so
+    // they are claimed before this process's batches even when those were
+    // sealed first.
+    if (this.recovery() !== null) {
+      return null;
+    }
     const now: number = Date.now();
-    if (this.activeName !== null && (now - this.activeCreatedMs) > this.batchAgeMs) {
-      this.activeName = null; // close so it's eligible in this same pass
+    this.openFailed = false;
+    if (this.writer !== null) {
+      storage.fcSeal(this.writer, !this.rollDue);
     }
-    // Recover stale claims during the process's lifetime, not only at
-    // construction — an orphaned .uploading file (process killed mid-upload)
-    // must become drainable without waiting for a cold start. A claim is only
-    // recoverable after UPLOADING_RECOVERY_AGE_MS, so once a minute is enough.
-    if (now - this.claimsRecoveredMs >= CLAIM_RECOVERY_INTERVAL_MS) {
-      this.claimsRecoveredMs = now;
-      this.restoreUploadingBatches();
+    this.rollDue = false;
+    const listed: string[] | null = this.listWithinQuota();
+    if (listed === null) {
+      return null;
     }
-    const all: string[] = this.listBatches();
-    const ready: string[] = all.filter((n: string) => n !== this.activeName);
-    for (const originalName of ready) {
+    const names: string[] = listed.filter((n: string) => n.endsWith(BATCH_SUFFIX) && this.sizes.has(n)).sort();
+    for (const originalName of names) {
       // Age out batches the intake would silently discard per-event anyway.
       const createdMs: number = FilePersistenceStrategy.batchCreatedMs(originalName);
       if (createdMs > 0 && (now - createdMs) > MAX_BATCH_RETENTION_MS) {
         this.deleteBatch(originalName);
-        continue;
-      }
-      // Never claim what may be the OTHER process's active file — its owner
-      // appends with no cross-process lock, and claiming it silently loses
-      // acknowledged writes (or clobbers them on a later restore).
-      const foreignClaimAgeMs: number = (this.batchAgeMs > FOREIGN_CLAIM_MIN_AGE_MS
-        ? this.batchAgeMs : FOREIGN_CLAIM_MIN_AGE_MS) + FOREIGN_CLAIM_SLACK_MS;
-      if (!this.ownNames.has(originalName)
-        && createdMs > 0 && (now - createdMs) <= foreignClaimAgeMs) {
         continue;
       }
       // The claim carries its own timestamp so stale-claim recovery is keyed on
@@ -457,10 +719,21 @@ export class FilePersistenceStrategy implements UploadPersistence {
     return null; // idle — silent to avoid per-tick spam
   }
 
+  /** The batch files after evicting the oldest beyond the quota; null when the directory cannot be listed. */
+  private listWithinQuota(): string[] | null {
+    const listed: string[] | null = this.listBatchFiles();
+    if (listed !== null) {
+      this.reconcileSizes(listed);
+      this.enforceQuota();
+    }
+    return listed;
+  }
+
   /**
    * Splits batch data into complete NDJSON lines, dropping a torn trailing
-   * fragment (process killed mid-append). Shipping the fragment would make the
-   * intake reject the whole request and DROP up to 512 KB of good events.
+   * fragment. Sealed segments never hold one; a batch written by an earlier
+   * version (appended without a commit marker) can, and shipping it would make
+   * the intake reject the whole request and DROP up to 512 KB of good events.
    */
   static completeLines(data: string): string[] {
     const lines: string[] = data.split('\n').filter((l: string) => l.length > 0);
@@ -484,15 +757,10 @@ export class FilePersistenceStrategy implements UploadPersistence {
   }
 
   deleteBatch(batchId: string): void {
-    this.ownNames.delete(FilePersistenceStrategy.originalName(batchId));
     // A claimed batch is accounted under its original name.
     this.sizes.delete(batchId);
     this.sizes.delete(FilePersistenceStrategy.originalName(batchId));
-    try {
-      fs.unlinkSync(`${this.rootDir}/${batchId}`);
-    } catch (_e) {
-      // Already gone.
-    }
+    FilePersistenceStrategy.unlinkQuietly(`${this.rootDir}/${batchId}`);
   }
 
   restoreBatch(batch: Batch): void {
@@ -509,18 +777,12 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   /**
    * Restore destination that never clobbers an existing file: if the original
-   * path was recreated in the meantime (defensive — the foreign-claim age gate
-   * should prevent it), restore under a fresh unique name instead of renaming
+   * path was recreated in the meantime (a segment sealed twice, see
+   * segment_store.c), restore under a fresh unique name instead of renaming
    * over live data.
    */
   private restoreTargetName(originalName: string): string {
-    let exists: boolean = false;
-    try {
-      exists = fs.accessSync(`${this.rootDir}/${originalName}`);
-    } catch (_e) {
-      exists = false;
-    }
-    if (!exists) {
+    if (!FilePersistenceStrategy.exists(`${this.rootDir}/${originalName}`)) {
       return originalName;
     }
     const stem: string = originalName.slice(0, originalName.length - BATCH_SUFFIX.length);
@@ -529,13 +791,13 @@ export class FilePersistenceStrategy implements UploadPersistence {
 
   // ---- helpers ----
 
-  private listBatches(): string[] {
+  /** Batch files on disk, plain and claimed; null when the directory cannot be listed. */
+  private listBatchFiles(): string[] | null {
     try {
-      return fs.listFileSync(this.rootDir)
-        .filter((n: string) => n.startsWith(BATCH_PREFIX) && n.endsWith(BATCH_SUFFIX))
-        .sort();
+      return fs.listFileSync(this.rootDir).filter((n: string) => n.startsWith(BATCH_PREFIX)
+        && (n.endsWith(BATCH_SUFFIX) || n.endsWith(UPLOADING_SUFFIX)));
     } catch (_e) {
-      return [];
+      return null;
     }
   }
 
@@ -637,80 +899,40 @@ export class FilePersistenceStrategy implements UploadPersistence {
    * (.uploading) files count toward the byte total — otherwise orphaned claims
    * would sit outside every quota — but are never eviction victims themselves
    * (they may be mid-upload; stale ones are first restored to plain batches by
-   * restoreUploadingBatches and evicted on a later pass).
+   * restoreUploadingBatches and evicted on a later pass). Segments are not
+   * counted: a writer's are sealed by its background thread (they count once
+   * sealed, at the next pass), and a dead process's are sealed by the next
+   * launch's recovery, which then runs this pass.
    */
   private enforceQuota(): void {
-    const now: number = Date.now();
-    let rescanned: boolean = false;
-    if (now - this.quotaScannedMs >= QUOTA_RESCAN_MS) {
-      this.rescanSizes(now);
-      rescanned = true;
-    }
-    if (!this.overQuota()) {
-      return;
-    }
-    if (!rescanned) {
-      // About to delete undelivered data: count from the directory, not from
-      // accounting another process may have made stale (it uploads and deletes
-      // batches too).
-      this.rescanSizes(now);
-      if (!this.overQuota()) {
-        return;
-      }
-    }
     let total: number = 0;
     const batches: string[] = [];
     this.sizes.forEach((bytes: number, name: string) => {
       total += bytes;
-      // The active batch is never a victim: it holds the newest events.
-      if (name.endsWith(BATCH_SUFFIX) && name !== this.activeName) {
+      if (name.endsWith(BATCH_SUFFIX)) {
         batches.push(name);
       }
     });
+    if (batches.length <= MAX_BATCH_COUNT && total <= MAX_TOTAL_BYTES) {
+      return;
+    }
     batches.sort(); // names start with the creation time: oldest first
     let i: number = 0;
-    while ((batches.length - i) > MAX_BATCH_COUNT || total > MAX_TOTAL_BYTES) {
-      if (i >= batches.length) {
-        break;
-      }
-      const victim: string = batches[i];
-      total -= this.sizes.get(victim) ?? 0;
-      this.deleteBatch(victim);
+    while (i < batches.length && ((batches.length - i) > MAX_BATCH_COUNT || total > MAX_TOTAL_BYTES)) {
+      total -= this.sizes.get(batches[i]) ?? 0;
+      this.deleteBatch(batches[i]);
       i += 1;
     }
   }
 
-  private overQuota(): boolean {
-    let total: number = 0;
-    let count: number = 0;
-    this.sizes.forEach((bytes: number, name: string) => {
-      total += bytes;
-      if (name.endsWith(BATCH_SUFFIX)) {
-        count += 1;
-      }
-    });
-    return count > MAX_BATCH_COUNT || total > MAX_TOTAL_BYTES;
-  }
-
   /**
-   * Rebuild the per-batch byte map from the directory. Sizes this instance
-   * already knows (its own writes) are kept; only files it has not seen — the
-   * other process's, or claims — are stat'ed. Claimed (.uploading) files count
-   * toward the byte total but are never eviction victims (they may be
-   * mid-upload).
+   * Rebuild the per-batch byte map from a directory listing: sizes already
+   * known are kept, only names not seen before are stat'ed. A claim keeps the
+   * size its batch had under the original name.
    */
-  private rescanSizes(now: number): void {
-    this.quotaScannedMs = now;
-    let names: string[] = [];
-    try {
-      names = fs.listFileSync(this.rootDir).filter((n: string) => n.startsWith(BATCH_PREFIX)
-        && (n.endsWith(BATCH_SUFFIX) || n.endsWith(UPLOADING_SUFFIX)));
-    } catch (_e) {
-      return; // quota check is best-effort: keep what we had
-    }
+  private reconcileSizes(names: string[]): void {
     const next: Map<string, number> = new Map<string, number>();
     for (const n of names) {
-      // A claim keeps the size its batch had under the original name.
       const known: number | undefined = this.sizes.get(n) ??
         (n.endsWith(UPLOADING_SUFFIX) ? this.sizes.get(FilePersistenceStrategy.originalName(n)) : undefined);
       next.set(n, known !== undefined ? known : FilePersistenceStrategy.sizeOf(`${this.rootDir}/${n}`));
@@ -718,42 +940,19 @@ export class FilePersistenceStrategy implements UploadPersistence {
     this.sizes = next;
   }
 
-  /** UTF-8 byte length of a string (what lands on disk / on the wire). */
-  static utf8Length(s: string): number {
-    let bytes: number = 0;
-    for (let i: number = 0; i < s.length; i++) {
-      const code: number = s.charCodeAt(i);
-      if (code < 0x80) {
-        bytes += 1;
-      } else if (code < 0x800) {
-        bytes += 2;
-      } else if (code >= 0xD800 && code <= 0xDBFF) {
-        const next: number = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
-        if (next >= 0xDC00 && next <= 0xDFFF) {
-          bytes += 4; // valid surrogate pair → one 4-byte code point
-          i += 1;
-        } else {
-          bytes += 3; // lone high surrogate → encoder emits a 3-byte replacement
-        }
-      } else {
-        bytes += 3;
-      }
+  private static exists(path: string): boolean {
+    try {
+      return fs.accessSync(path);
+    } catch (_e) {
+      return false; // accessSync throws instead of returning false for a missing path on some versions
     }
-    return bytes;
   }
 
-  private static append(path: string, content: string): boolean {
+  private static unlinkQuietly(path: string): void {
     try {
-      const file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.APPEND);
-      try {
-        fs.writeSync(file.fd, content);
-        return true;
-      } finally {
-        fs.closeSync(file);
-      }
-    } catch (e) {
-      FlashcatLog.e(`append failed path=${path}: ${FilePersistenceStrategy.errorText(e)}`);
-      return false;
+      fs.unlinkSync(path);
+    } catch (_e) {
+      // Already gone.
     }
   }
 
@@ -763,12 +962,5 @@ export class FilePersistenceStrategy implements UploadPersistence {
     } catch (_e) {
       return 0;
     }
-  }
-
-  private static errorText(value: Object): string {
-    if (value instanceof Error) {
-      return value.message;
-    }
-    return `${value}`;
   }
 }

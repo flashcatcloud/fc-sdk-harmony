@@ -16,6 +16,10 @@ import resourceDurationBackgroundTests from './ResourceDurationBackground.test';
 import activeBeaconTests from './ActiveBeacon.test';
 import dispatchQueueTests from './DispatchQueue.test';
 import resourcePhasesTests from './ResourcePhases.test';
+import clearedSnapshotTests from './LastViewCleared.test';
+import viewAttributesTests from './ViewAttributes.test';
+import customTimingTests from './CustomTiming.test';
+import eventAssemblyTests from './EventAssembly.test';
 
 export default function testsuite(): void {
   crashReportTests();
@@ -33,6 +37,10 @@ export default function testsuite(): void {
   activeBeaconTests();
   dispatchQueueTests();
   resourcePhasesTests();
+  clearedSnapshotTests();
+  viewAttributesTests();
+  customTimingTests();
+  eventAssemblyTests();
   describe('flashcat-rum', (): void => {
     it('defaultMonitorIsNoOp', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const monitor = GlobalRumMonitor.get();

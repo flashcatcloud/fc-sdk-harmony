@@ -19,6 +19,11 @@ export class FlashcatLog {
     FlashcatLog.enabled = enabled;
   }
 
+  /** Whether d/e log anything: lets a hot path skip building a message nobody reads. */
+  static isEnabled(): boolean {
+    return FlashcatLog.enabled;
+  }
+
   static d(message: string): void {
     if (FlashcatLog.enabled) {
       hilog.info(DOMAIN, TAG, '%{public}s', message);

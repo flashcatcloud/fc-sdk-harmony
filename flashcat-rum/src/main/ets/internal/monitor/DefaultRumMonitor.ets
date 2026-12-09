@@ -2,7 +2,9 @@ import { SdkCore, FeatureScope, FlashcatLog } from '@flashcatcloud/core';
 import { util } from '@kit.ArkTS';
 import { RumMonitor } from '../../RumMonitor';
 import { RumConfiguration } from '../../RumConfiguration';
-import { RumActionType, RumErrorSource, RumResourceKind, RumResourceMethod } from '../../RumTypes';
+import {
+  FeatureOperationFailureReason, RumActionType, RumErrorSource, RumResourceKind, RumResourceMethod
+} from '../../RumTypes';
 import { RumApplicationScope, DetachedDraw } from '../scope/RumApplicationScope';
 import { RumViewScope } from '../scope/RumViewScope';
 import { RumRawEvent } from '../scope/RumScope';
@@ -54,6 +56,9 @@ class ActiveActionRecord {
 export class DefaultRumMonitor implements RumMonitor {
   private readonly applicationScope: RumApplicationScope;
   private readonly globalAttributes: Map<string, Object> = new Map<string, Object>();
+  // The global attributes as a record, until they change: what every event starts
+  // from. Never edited once built — events built from it are processed later.
+  private globalsRecord: Record<string, Object> | null = null;
   private readonly activeActions: Map<string, ActiveActionRecord> = new Map<string, ActiveActionRecord>();
   private keepAliveTimerId: number = -1;
   // Events over the turn budget, in call order; `queueHead` is the next one.
@@ -176,6 +181,47 @@ export class DefaultRumMonitor implements RumMonitor {
     });
   }
 
+  addViewAttributes(attributes: Record<string, Object>): void {
+    this.dispatch('addViewAttributes', () => {
+      // Copied now: the host may change its record after the call. Only these
+      // attributes, not the global ones: those reach each event on their own.
+      const copy: Record<string, Object> = {};
+      if (attributes !== undefined && attributes !== null) {
+        for (const k of Object.keys(attributes)) {
+          copy[k] = attributes[k];
+        }
+      }
+      return { kind: 'addViewAttributes', attributes: copy, timestampMs: Date.now() } as RumRawEvent;
+    });
+  }
+
+  removeViewAttributes(keys: Array<string>): void {
+    this.dispatch('removeViewAttributes', () => {
+      // Untyped callers can pass null or a non-array.
+      const copy: string[] = Array.isArray(keys) ? keys.filter((k: string) => typeof k === 'string') : [];
+      const e: RumRawEvent = { kind: 'removeViewAttributes', attributes: {}, timestampMs: Date.now() };
+      e.attributeKeys = copy;
+      return e;
+    });
+  }
+
+  addTiming(name: string): void {
+    // A name that is not a string would end up as a key of the view's timings.
+    if (typeof name !== 'string') {
+      FlashcatLog.usage('addTiming ignored: the name must be a string');
+      return;
+    }
+    if (name.trim().length === 0) {
+      FlashcatLog.usage('addTiming ignored: the name is empty');
+      return;
+    }
+    this.dispatch('addTiming', () => {
+      const e: RumRawEvent = this.raw('addTiming');
+      e.name = name;
+      return e;
+    });
+  }
+
   /** Internal: the router page `key` drew its first frame at `atMs`. */
   addAutoViewLoadingTime(key: string, atMs: number): void {
     this.dispatch('addViewLoadingTime', () => {
@@ -213,6 +259,15 @@ export class DefaultRumMonitor implements RumMonitor {
       e.launchStartMs = startMs;
       e.launchDurationNs = durationNs;
       e.launchFullyDisplayed = fullyDisplayed;
+      return e;
+    });
+  }
+
+  /** Internal: a drawn frame whose UI work took `durationNs`, longer than the long task threshold. */
+  addLongTask(durationNs: number): void {
+    this.dispatch('addLongTask', () => {
+      const e: RumRawEvent = this.raw('addLongTask');
+      e.longTaskDurationNs = durationNs;
       return e;
     });
   }
@@ -457,6 +512,56 @@ export class DefaultRumMonitor implements RumMonitor {
     return this.applicationScope.drawDetachedSession(roll);
   }
 
+  startFeatureOperation(name: string, operationKey?: string, attributes?: Record<string, Object>): void {
+    this.operationStep('startFeatureOperation', name, operationKey, 'start', undefined, attributes);
+  }
+
+  succeedFeatureOperation(name: string, operationKey?: string, attributes?: Record<string, Object>): void {
+    this.operationStep('succeedFeatureOperation', name, operationKey, 'end', undefined, attributes);
+  }
+
+  failFeatureOperation(name: string, operationKey: string | undefined, failureReason: FeatureOperationFailureReason,
+    attributes?: Record<string, Object>): void {
+    this.operationStep('failFeatureOperation', name, operationKey, 'end',
+      DefaultRumMonitor.failureReasonOf(failureReason), attributes);
+  }
+
+  /**
+   * One step of a feature operation, as Android reports it: a blank name, or a
+   * key given but blank, is refused with a warning and nothing is sent. Open
+   * operations are not tracked: the backend pairs the steps by name and key.
+   */
+  private operationStep(what: string, name: string, operationKey: string | undefined, stepType: string,
+    failureReason: string | undefined, attributes?: Record<string, Object>): void {
+    // Untyped callers can pass anything; null stands for "no key" as undefined does.
+    const key: string | undefined = operationKey === null ? undefined : operationKey;
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      FlashcatLog.usage(`${what} ignored: feature operation name cannot be an empty or blank string ` +
+        `but was "${name}". Vital event won't be sent.`);
+      return;
+    }
+    if (key !== undefined && (typeof key !== 'string' || key.trim().length === 0)) {
+      FlashcatLog.usage(`${what} ignored: feature operation key cannot be an empty or blank string ` +
+        `but was "${key}". Vital event won't be sent.`);
+      return;
+    }
+    this.dispatch('operationStep', () => {
+      const e: RumRawEvent = this.raw('operationStep', attributes);
+      e.name = name;
+      e.operationKey = key;
+      e.operationStepType = stepType;
+      e.operationFailureReason = failureReason;
+      return e;
+    });
+  }
+
+  /** The schema's value for `reason`; one an untyped caller made up reads as `other`. */
+  private static failureReasonOf(reason: FeatureOperationFailureReason): string {
+    const value: string = reason as string;
+    return value === FeatureOperationFailureReason.ERROR || value === FeatureOperationFailureReason.ABANDONED ?
+      value : FeatureOperationFailureReason.OTHER;
+  }
+
   addAttribute(key: string, value: Object): void {
     // Every later event copies these keys into a record: one that cannot be a
     // property name would fail each of them, not just this call.
@@ -465,10 +570,12 @@ export class DefaultRumMonitor implements RumMonitor {
       return;
     }
     this.globalAttributes.set(key, value);
+    this.globalsRecord = null;
   }
 
   removeAttribute(key: string): void {
     this.globalAttributes.delete(key);
+    this.globalsRecord = null;
   }
 
   getAttributes(): Record<string, Object> {
@@ -481,6 +588,7 @@ export class DefaultRumMonitor implements RumMonitor {
 
   clearAttributes(): void {
     this.globalAttributes.clear();
+    this.globalsRecord = null;
   }
 
   /** Whether the running session is one kept on error that has not been released yet. */
@@ -550,7 +658,10 @@ export class DefaultRumMonitor implements RumMonitor {
       const startMs: number = Date.now();
       this.process(event);
       this.turnSpentMs += Date.now() - startMs;
-      this.scheduleTurnEnd();
+      if (this.turnSpentMs > 0) {
+        // Nothing to reset otherwise: the queue is empty and the budget untouched.
+        this.scheduleTurnEnd();
+      }
       return;
     }
     if (this.queue.length - this.queueHead >= MAX_QUEUED_EVENTS) {
@@ -644,19 +755,32 @@ export class DefaultRumMonitor implements RumMonitor {
     FlashcatLog.e(`rum.monitor: ${what} failed: ${error instanceof Error ? error.message : 'error'}`);
   }
 
+  /**
+   * The event's attributes: the global ones, then the call's. With none from the
+   * call they are the global record itself, which no scope edits.
+   */
   private raw(kind: string, attributes?: Record<string, Object>): RumRawEvent {
-    const globals: Record<string, Object> = {};
-    this.globalAttributes.forEach((v: Object, k: string) => {
-      globals[k] = v;
-    });
-    const attrs: Record<string, Object> = {};
-    for (const k of Object.keys(globals)) {
-      attrs[k] = globals[k];
+    let globals: Record<string, Object> | null = this.globalsRecord;
+    if (globals === null) {
+      const built: Record<string, Object> = {};
+      this.globalAttributes.forEach((v: Object, k: string) => {
+        built[k] = v;
+      });
+      this.globalsRecord = built;
+      globals = built;
     }
+    let attrs: Record<string, Object> = globals;
     // Untyped callers can pass null where attributes are optional.
     if (attributes !== undefined && attributes !== null) {
-      for (const k of Object.keys(attributes)) {
-        attrs[k] = attributes[k];
+      const keys: string[] = Object.keys(attributes);
+      if (keys.length > 0) {
+        attrs = {};
+        for (const k of Object.keys(globals)) {
+          attrs[k] = globals[k];
+        }
+        for (const k of keys) {
+          attrs[k] = attributes[k];
+        }
       }
     }
     return { kind, attributes: attrs, globalAttributes: globals, timestampMs: Date.now() };

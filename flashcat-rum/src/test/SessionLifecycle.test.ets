@@ -17,7 +17,7 @@ function testContext(): FlashcatContext {
     version: '1.0.0',
     bundleId: 'com.example.demo',
     source: 'harmony',
-    sdkVersion: '0.8.2',
+    sdkVersion: '0.9.0',
     device: {
       brand: 'HUAWEI', model: 'Pura', osName: 'HarmonyOS', osVersion: 'NEXT',
       apiVersion: 18, deviceType: 'phone'
@@ -87,6 +87,7 @@ class FakeCore implements SdkCore {
     return [];
   }
   setUserInfo(_user: UserInfo): void {}
+  addUserProperties(_extraInfo: Record<string, Object>): void {}
   clearUserInfo(): void {}
   getIntakeTarget(): IntakeTarget {
     return { host: 'https://intake.example.com', clientToken: 'token' };

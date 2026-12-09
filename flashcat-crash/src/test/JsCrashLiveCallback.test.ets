@@ -67,13 +67,14 @@ class FakeCore implements SdkCore {
   }
   writeSetting(_key: string, _value: string | null): void {}
   setUserInfo(_user: UserInfo): void {}
+  addUserProperties(_extraInfo: Record<string, Object>): void {}
   clearUserInfo(): void {}
 }
 
 /** A core a persisting policy can snapshot (the keep-alive policies never ask). */
 class PersistingCore extends FakeCore {
   getContext(): FlashcatContext {
-    return { featureContext: {}, sdkVersion: '0.8.2' } as Object as FlashcatContext;
+    return { featureContext: {}, sdkVersion: '0.9.0' } as Object as FlashcatContext;
   }
 }
 
@@ -81,7 +82,7 @@ class PersistingCore extends FakeCore {
 class RumContextCore extends FakeCore {
   rum: Record<string, Object> = {};
   getContext(): FlashcatContext {
-    return { featureContext: { 'rum': this.rum }, sdkVersion: '0.8.2' } as Object as FlashcatContext;
+    return { featureContext: { 'rum': this.rum }, sdkVersion: '0.9.0' } as Object as FlashcatContext;
   }
 }
 

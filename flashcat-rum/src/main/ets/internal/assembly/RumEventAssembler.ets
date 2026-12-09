@@ -1,4 +1,4 @@
-import { FlashcatContext } from '@flashcatcloud/core';
+import { DeviceInfo, FlashcatContext, NetworkInfo, UserInfo } from '@flashcatcloud/core';
 import { util } from '@kit.ArkTS';
 import { DrawnConfiguration } from '../remoteconfig/RemoteConfigStore';
 
@@ -16,8 +16,36 @@ const ERROR_THREADS_ATTRIBUTE: string = 'error.threads';
 const VIEW_IN_FOREGROUND_ATTRIBUTE: string = 'view.in_foreground';
 const SESSION_SAMPLED_ATTRIBUTE: string = 'session.sampled';
 
+// Android parity (RumViewScope.FROZEN_FRAME_THRESHOLD_NS).
+const LONG_TASK_FROZEN_ABOVE_NS: number = 700_000_000;
+
 export const APP_LAUNCH_TTID: string = 'ttid';
 export const APP_LAUNCH_TTFD: string = 'ttfd';
+
+// The same object in every event: `_dd.session`.
+const SESSION_PLAN: Record<string, Object> = { 'plan': 1 } as Record<string, Object>;
+// Event keys whose value is shared between events (SharedParts, `application`); `_dd.session` too.
+const SHARED_KEYS: string[] = ['application', 'os', 'device', 'connectivity', 'usr'];
+
+/**
+ * The parts of an event that change only with the context, built once per
+ * change. The context replaces a part (device, network, user) when it changes
+ * and never edits it in place, so the part's identity says whether it is the
+ * one these were built from.
+ */
+class SharedParts {
+  applicationId: string = '';
+  application: Record<string, Object> | null = null;
+  device: DeviceInfo | null = null;
+  os: Record<string, Object> = {};
+  deviceUnpowered: Record<string, Object> = {};
+  devicePowered: Record<string, Object> = {};
+  network: NetworkInfo | null = null;
+  connectivity: Record<string, Object> = {};
+  user: UserInfo | null = null;
+  anonymousId: string | undefined = undefined;
+  usr: Record<string, Object> | null = null;
+}
 
 /** The view an app launch vital is reported on. */
 export interface LaunchView {
@@ -38,6 +66,8 @@ export interface LaunchView {
  * to satisfy ArkTS's strict object-literal typing.
  */
 export class RumEventAssembler {
+  private static readonly shared: SharedParts = new SharedParts();
+
   static view(
     context: FlashcatContext,
     applicationId: string,
@@ -61,7 +91,7 @@ export class RumEventAssembler {
     event['type'] = 'view';
     event['date'] = dateMs; // view START time — stable across all updates of this view.id
     event['_dd'] = RumEventAssembler.dd(documentVersion, draw, sampledForError);
-    event['application'] = RumEventAssembler.idObj(applicationId);
+    event['application'] = RumEventAssembler.application(applicationId);
     const session: Record<string, Object> = RumEventAssembler.session(sessionId);
     if (sampledForError) {
       // Kept only because it errored: its detail starts where the withheld
@@ -89,7 +119,7 @@ export class RumEventAssembler {
     }
     event['view'] = view;
 
-    RumEventAssembler.applyContext(event, context, attributes);
+    RumEventAssembler.applyContext(event, context, attributes, true);
     return event;
   }
 
@@ -119,7 +149,7 @@ export class RumEventAssembler {
     if (buildId.length > 0) {
       event['build_id'] = buildId;
     }
-    event['application'] = RumEventAssembler.idObj(applicationId);
+    event['application'] = RumEventAssembler.application(applicationId);
     const session: Record<string, Object> = RumEventAssembler.session(sessionId);
     event['session'] = session;
     if (viewId !== undefined) {
@@ -190,7 +220,7 @@ export class RumEventAssembler {
       }
     }
 
-    RumEventAssembler.applyContext(event, context, attributes);
+    RumEventAssembler.applyContext(event, context, attributes, true);
     return event;
   }
 
@@ -233,7 +263,7 @@ export class RumEventAssembler {
     event['type'] = 'vital';
     event['date'] = dateMs;
     event['_dd'] = RumEventAssembler.dd(0, draw, sampledForError);
-    event['application'] = RumEventAssembler.idObj(applicationId);
+    event['application'] = RumEventAssembler.application(applicationId);
     event['session'] = RumEventAssembler.session(sessionId);
     if (view !== null) {
       const v: Record<string, Object> = {};
@@ -251,7 +281,94 @@ export class RumEventAssembler {
     vital['startup_type'] = startupType;
     event['vital'] = vital;
 
-    RumEventAssembler.applyContext(event, context, attributes);
+    RumEventAssembler.applyContext(event, context, attributes, true);
+    return event;
+  }
+
+  /**
+   * One step of a feature operation (`type: vital`, `vital.type:
+   * operation_step`), as the Android SDK writes it. No duration: the backend
+   * measures the operation from its start and end steps.
+   */
+  static operationStep(
+    context: FlashcatContext,
+    applicationId: string,
+    sessionId: string,
+    viewId: string,
+    viewName: string,
+    name: string,
+    operationKey: string | undefined,
+    stepType: string,
+    failureReason: string | undefined,
+    dateMs: number,
+    attributes: Record<string, Object>,
+    draw: DrawnConfiguration | null = null,
+    sampledForError: boolean = false
+  ): Record<string, Object> {
+    const event: Record<string, Object> = {};
+    event['type'] = 'vital';
+    event['date'] = dateMs;
+    event['_dd'] = RumEventAssembler.dd(0, draw, sampledForError);
+    event['application'] = RumEventAssembler.application(applicationId);
+    event['session'] = RumEventAssembler.session(sessionId);
+
+    const view: Record<string, Object> = {};
+    view['id'] = viewId;
+    view['url'] = RumEventAssembler.viewUrl(viewName, attributes);
+    view['name'] = viewName;
+    event['view'] = view;
+
+    const vital: Record<string, Object> = {};
+    vital['id'] = util.generateRandomUUID(true);
+    vital['type'] = 'operation_step';
+    vital['name'] = name;
+    if (operationKey !== undefined) {
+      vital['operation_key'] = operationKey;
+    }
+    vital['step_type'] = stepType;
+    if (failureReason !== undefined) {
+      vital['failure_reason'] = failureReason;
+    }
+    event['vital'] = vital;
+
+    RumEventAssembler.applyContext(event, context, attributes, false);
+    return event;
+  }
+
+  /**
+   * A long task, as the Android SDK writes it: `date` is when it started,
+   * `duration` is in nanoseconds, and one over 700 ms is a frozen frame.
+   */
+  static longTask(
+    context: FlashcatContext,
+    applicationId: string,
+    sessionId: string,
+    viewId: string,
+    viewName: string,
+    dateMs: number,
+    durationNs: number,
+    attributes: Record<string, Object>
+  ): Record<string, Object> {
+    const event: Record<string, Object> = {};
+    event['type'] = 'long_task';
+    event['date'] = dateMs;
+    event['_dd'] = RumEventAssembler.dd(0);
+    event['application'] = RumEventAssembler.application(applicationId);
+    event['session'] = RumEventAssembler.session(sessionId);
+
+    const view: Record<string, Object> = {};
+    view['id'] = viewId;
+    view['url'] = RumEventAssembler.viewUrl(viewName, attributes);
+    view['name'] = viewName;
+    event['view'] = view;
+
+    const longTask: Record<string, Object> = {};
+    longTask['id'] = util.generateRandomUUID(true);
+    longTask['duration'] = durationNs;
+    longTask['is_frozen_frame'] = durationNs > LONG_TASK_FROZEN_ABOVE_NS;
+    event['long_task'] = longTask;
+
+    RumEventAssembler.applyContext(event, context, attributes, false);
     return event;
   }
 
@@ -272,7 +389,7 @@ export class RumEventAssembler {
     event['type'] = 'action';
     event['date'] = dateMs;
     event['_dd'] = RumEventAssembler.dd(0);
-    event['application'] = RumEventAssembler.idObj(applicationId);
+    event['application'] = RumEventAssembler.application(applicationId);
     event['session'] = RumEventAssembler.session(sessionId);
 
     const view: Record<string, Object> = {};
@@ -290,7 +407,7 @@ export class RumEventAssembler {
     action['target'] = target;
     event['action'] = action;
 
-    RumEventAssembler.applyContext(event, context, attributes);
+    RumEventAssembler.applyContext(event, context, attributes, false);
     return event;
   }
 
@@ -321,7 +438,7 @@ export class RumEventAssembler {
     // request (as `traceparent`) rides along in _dd.
     const dd: Record<string, Object> = {};
     dd['format_version'] = 2;
-    dd['session'] = RumEventAssembler.sessionPlan();
+    dd['session'] = SESSION_PLAN;
     if (traceId !== undefined) {
       dd['trace_id'] = traceId;
     }
@@ -329,7 +446,7 @@ export class RumEventAssembler {
       dd['span_id'] = spanId;
     }
     event['_dd'] = dd;
-    event['application'] = RumEventAssembler.idObj(applicationId);
+    event['application'] = RumEventAssembler.application(applicationId);
     event['session'] = RumEventAssembler.session(sessionId);
 
     const view: Record<string, Object> = {};
@@ -354,7 +471,7 @@ export class RumEventAssembler {
     RumEventAssembler.setProvider(resource, firstPartyHost);
     event['resource'] = resource;
 
-    RumEventAssembler.applyContext(event, context, attributes);
+    RumEventAssembler.applyContext(event, context, attributes, false);
     return event;
   }
 
@@ -379,7 +496,7 @@ export class RumEventAssembler {
     sampledForError: boolean = false): Record<string, Object> {
     const dd: Record<string, Object> = {};
     dd['format_version'] = 2;
-    dd['session'] = RumEventAssembler.sessionPlan();
+    dd['session'] = SESSION_PLAN;
     if (documentVersion > 0) {
       dd['document_version'] = documentVersion;
     }
@@ -402,16 +519,16 @@ export class RumEventAssembler {
     return dd;
   }
 
-  private static sessionPlan(): Record<string, Object> {
-    const session: Record<string, Object> = {};
-    session['plan'] = 1;
-    return session;
-  }
-
-  private static idObj(id: string): Record<string, Object> {
-    const o: Record<string, Object> = {};
-    o['id'] = id;
-    return o;
+  /** `application`: the same object for every event of the application. */
+  private static application(applicationId: string): Record<string, Object> {
+    const shared: SharedParts = RumEventAssembler.shared;
+    if (shared.application === null || shared.applicationId !== applicationId) {
+      const o: Record<string, Object> = {};
+      o['id'] = applicationId;
+      shared.applicationId = applicationId;
+      shared.application = o;
+    }
+    return shared.application as Record<string, Object>;
   }
 
   private static session(sessionId: string): Record<string, Object> {
@@ -432,74 +549,40 @@ export class RumEventAssembler {
     return typeof value === 'string' && value.length > 0 ? value : fallback;
   }
 
-  /** Adds source/service/version/os/device/connectivity/user/context + trace link. */
+  /**
+   * Adds source/service/version/os/device/connectivity/user/context. Android
+   * parity: the battery level and power saving mode go on views, errors and app
+   * launches only (`withPowerState`).
+   *
+   * os, device, connectivity and usr change only with the context, and are the
+   * same objects in every event until it does (see SharedParts): nothing may
+   * change them once assembled. The mapper gets copies (ownedByMapper).
+   */
   private static applyContext(
     event: Record<string, Object>,
     context: FlashcatContext,
-    attributes: Record<string, Object>
+    attributes: Record<string, Object>,
+    withPowerState: boolean
   ): void {
     event['source'] = context.source;
     event['service'] = context.service;
     event['version'] = context.version;
 
-    // The backend overwrites its UA-derived os/device values with whatever the
-    // event carries — so missing fields here blank real columns (version_major,
-    // device name) rather than falling back. Send them all.
-    const os: Record<string, Object> = {};
-    os['name'] = context.device.osName;
-    os['version'] = context.device.osVersion;
-    const versionMajor: string = RumEventAssembler.majorVersion(context.device.osVersion);
-    if (versionMajor.length > 0) {
-      os['version_major'] = versionMajor;
+    const shared: SharedParts = RumEventAssembler.shared;
+    if (shared.device !== context.device) {
+      RumEventAssembler.buildDeviceParts(shared, context.device);
     }
-    event['os'] = os;
-
-    const device: Record<string, Object> = {};
-    // Backend vocabulary: mobile / desktop / tablet / tv / gaming_console / bot
-    // / other. HarmonyOS deviceType words (phone, 2in1, wearable…) fell outside
-    // it, so cross-platform filters (device_type = mobile) never matched.
-    device['type'] = RumEventAssembler.deviceTypeFor(context.device.deviceType);
-    device['brand'] = context.device.brand;
-    device['model'] = context.device.model;
-    device['name'] = context.device.model;
-    event['device'] = device;
-
-    const connectivity: Record<string, Object> = {};
-    connectivity['status'] = context.network.status;
-    if (context.network.interfaces.length > 0) {
-      connectivity['interfaces'] = context.network.interfaces;
+    if (shared.network !== context.network) {
+      RumEventAssembler.buildConnectivity(shared, context.network);
     }
-    event['connectivity'] = connectivity;
-
-    const usr: Record<string, Object> = {};
-    if (context.user.extraInfo !== undefined) {
-      const extra: Record<string, Object> = context.user.extraInfo;
-      for (const k of Object.keys(extra)) {
-        usr[k] = extra[k];
-      }
+    if (shared.user !== context.user || shared.anonymousId !== context.anonymousId) {
+      RumEventAssembler.buildUsr(shared, context.user, context.anonymousId);
     }
-    // Reserved identity keys are written AFTER extraInfo so a colliding extra
-    // key can never replace the backend identity columns.
-    if (context.user.id !== undefined) {
-      usr['id'] = context.user.id;
-    }
-    if (context.user.name !== undefined) {
-      usr['name'] = context.user.name;
-    }
-    if (context.user.email !== undefined) {
-      usr['email'] = context.user.email;
-    }
-    // Always attach the persisted anonymous device id so a session has an
-    // identity even before (or without) setUserInfo — the backend's session
-    // record is derived from the session's earliest view event, which is
-    // written at launch, before any login. Written last so an extraInfo key
-    // cannot overwrite the device identity.
-    const anonymousId: string = context.anonymousId ?? '';
-    if (anonymousId.length > 0) {
-      usr['anonymous_id'] = anonymousId;
-    }
-    if (Object.keys(usr).length > 0) {
-      event['usr'] = usr;
+    event['os'] = shared.os;
+    event['device'] = withPowerState ? shared.devicePowered : shared.deviceUnpowered;
+    event['connectivity'] = shared.connectivity;
+    if (shared.usr !== null) {
+      event['usr'] = shared.usr;
     }
 
     // Custom attributes. NOTE: RUM↔Trace correlation lives on ResourceEvents only
@@ -513,6 +596,131 @@ export class RumEventAssembler {
       ctx[k] = attributes[k];
     }
     event['context'] = ctx;
+  }
+
+  private static buildDeviceParts(shared: SharedParts, info: DeviceInfo): void {
+    // The backend overwrites its UA-derived os/device values with whatever the
+    // event carries — so missing fields here blank real columns (version_major,
+    // device name) rather than falling back. Send them all.
+    const os: Record<string, Object> = {};
+    os['name'] = info.osName;
+    os['version'] = info.osVersion;
+    const versionMajor: string = RumEventAssembler.majorVersion(info.osVersion);
+    if (versionMajor.length > 0) {
+      os['version_major'] = versionMajor;
+    }
+
+    const device: Record<string, Object> = {};
+    // Backend vocabulary: mobile / desktop / tablet / tv / gaming_console / bot
+    // / other. HarmonyOS deviceType words (phone, 2in1, wearable…) fell outside
+    // it, so cross-platform filters (device_type = mobile) never matched.
+    device['type'] = RumEventAssembler.deviceTypeFor(info.deviceType);
+    device['brand'] = info.brand;
+    device['model'] = info.model;
+    device['name'] = info.model;
+    // Android parity: the languages and the time zone go on every event.
+    if (info.locale !== undefined) {
+      device['locale'] = info.locale;
+    }
+    if (info.locales !== undefined) {
+      device['locales'] = info.locales.slice(); // the context's own array stays the context's
+    }
+    if (info.timeZone !== undefined) {
+      device['time_zone'] = info.timeZone;
+    }
+    const powered: Record<string, Object> = {};
+    for (const k of Object.keys(device)) {
+      powered[k] = device[k];
+    }
+    if (info.batteryLevel !== undefined) {
+      powered['battery_level'] = info.batteryLevel;
+    }
+    if (info.powerSavingMode !== undefined) {
+      powered['power_saving_mode'] = info.powerSavingMode;
+    }
+    shared.device = info;
+    shared.os = os;
+    shared.deviceUnpowered = device;
+    shared.devicePowered = powered;
+  }
+
+  private static buildConnectivity(shared: SharedParts, network: NetworkInfo): void {
+    const connectivity: Record<string, Object> = {};
+    connectivity['status'] = network.status;
+    if (network.interfaces.length > 0) {
+      connectivity['interfaces'] = network.interfaces;
+    }
+    shared.network = network;
+    shared.connectivity = connectivity;
+  }
+
+  private static buildUsr(shared: SharedParts, user: UserInfo, anonymousIdOrNone: string | undefined): void {
+    const usr: Record<string, Object> = {};
+    if (user.extraInfo !== undefined) {
+      const extra: Record<string, Object> = user.extraInfo;
+      for (const k of Object.keys(extra)) {
+        usr[k] = extra[k];
+      }
+    }
+    // Reserved identity keys are written AFTER extraInfo so a colliding extra
+    // key can never replace the backend identity columns.
+    if (user.id !== undefined) {
+      usr['id'] = user.id;
+    }
+    if (user.name !== undefined) {
+      usr['name'] = user.name;
+    }
+    if (user.email !== undefined) {
+      usr['email'] = user.email;
+    }
+    // Always attach the persisted anonymous device id so a session has an
+    // identity even before (or without) setUserInfo — the backend's session
+    // record is derived from the session's earliest view event, which is
+    // written at launch, before any login. Written last so an extraInfo key
+    // cannot overwrite the device identity.
+    const anonymousId: string = anonymousIdOrNone ?? '';
+    if (anonymousId.length > 0) {
+      usr['anonymous_id'] = anonymousId;
+    }
+    shared.user = user;
+    shared.anonymousId = anonymousIdOrNone;
+    shared.usr = Object.keys(usr).length > 0 ? usr : null;
+  }
+
+  /**
+   * The event with copies of the parts it shares with other events, for the
+   * mapper to edit: what it changes must not reach the events assembled after.
+   */
+  static ownedByMapper(event: Record<string, Object>): Record<string, Object> {
+    const owned: Record<string, Object> = {};
+    for (const key of Object.keys(event)) {
+      owned[key] = event[key];
+    }
+    for (const key of SHARED_KEYS) {
+      const part: Object | undefined = event[key];
+      if (part !== undefined) {
+        owned[key] = RumEventAssembler.copyRecord(part as Record<string, Object>);
+      }
+    }
+    const dd: Object | undefined = event['_dd'];
+    if (dd !== undefined) {
+      const ownDd: Record<string, Object> = RumEventAssembler.copyRecord(dd as Record<string, Object>);
+      if (ownDd['session'] !== undefined) {
+        ownDd['session'] = RumEventAssembler.copyRecord(ownDd['session'] as Record<string, Object>);
+      }
+      owned['_dd'] = ownDd;
+    }
+    return owned;
+  }
+
+  /** One level, and the arrays the SDK put there (device.locales, connectivity.interfaces). */
+  private static copyRecord(source: Record<string, Object>): Record<string, Object> {
+    const copy: Record<string, Object> = {};
+    for (const key of Object.keys(source)) {
+      const value: Object = source[key];
+      copy[key] = Array.isArray(value) ? (value as Object[]).slice() : value;
+    }
+    return copy;
   }
 
   private static isInternalAttribute(key: string): boolean {

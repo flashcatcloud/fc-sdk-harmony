@@ -6,15 +6,25 @@
  * test files executable under plain Node (CI-able on any machine):
  *   1. transpiles every src/main/ets + src/test .ets file with the TypeScript
  *      compiler (type-check is done separately by `hvigorw UnitTestBuild`);
- *   2. redirects @kit.* / @ohos* / @flashcatcloud/core imports to runtime
+ *   2. builds the SDK's native storage library (flashcat-core/src/main/cpp)
+ *      as a Node addon — the same C, against Node-API instead of ArkTS's —
+ *      and runs its own C tests (segment_store_test.c), including kills of a
+ *      writing process and, where a small file system can be mounted, a full
+ *      disk;
+ *   3. redirects @kit.* / @ohos* / @flashcatcloud/core imports to runtime
  *      shims (node:fs-backed fileIo, node:zlib-backed compression, in-memory
- *      preferences) so persistence/compression logic runs for real;
- *   3. executes each test file's default export with a hypium-compatible
+ *      preferences) and libflashcat_storage.so to the addon (through a shim
+ *      that can make it read as missing), so
+ *      persistence/compression logic runs for real;
+ *   4. executes each test file's default export with a hypium-compatible
  *      harness and exits non-zero on any failure.
+ *
+ * Needs a C compiler (cc) and the Node headers that ship with Node.
  *
  * Usage: node scripts/unit-node/run.mjs [testFileFilter]
  */
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -86,6 +96,83 @@ for (const mod of MODULES) {
   }
 }
 
+// ---- native storage library ----
+const cppDir = path.join(repoRoot, 'flashcat-core', 'src', 'main', 'cpp');
+const nativeTestSource = path.join(repoRoot, 'flashcat-core', 'src', 'test', 'native', 'segment_store_test.c');
+const nodeInclude = path.resolve(path.dirname(process.execPath), '..', 'include', 'node');
+const addonPath = path.join(outRoot, 'libflashcat_storage.node');
+
+function compile(args) {
+  const result = spawnSync(process.env.CC ?? 'cc', ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-pthread', ...args],
+    { stdio: 'inherit' });
+  if (result.status !== 0) {
+    console.error(`native build failed: cc ${args.join(' ')}`);
+    process.exit(2);
+  }
+}
+
+if (!fs.existsSync(path.join(nodeInclude, 'node_api.h'))) {
+  console.error(`Node headers not found in ${nodeInclude}`);
+  process.exit(2);
+}
+compile(['-shared', '-fPIC', '-DFC_NODE_ADDON', `-I${nodeInclude}`,
+  ...(process.platform === 'darwin' ? ['-undefined', 'dynamic_lookup'] : []),
+  path.join(cppDir, 'segment_store.c'), path.join(cppDir, 'napi_init.c'), '-o', addonPath]);
+
+/** Removes the (empty) mount point once unmounted; left as it is while still mounted. */
+function removeMountPoint(dir) {
+  try {
+    fs.rmdirSync(dir);
+  } catch (_e) { /* still mounted, or already gone */ }
+}
+
+/**
+ * A directory on a small file system of its own, for the full-disk test, or
+ * null when none can be mounted here (that test is then skipped).
+ */
+function mountSmallFileSystem() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flashcat-small-fs-'));
+  const run = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
+  if (process.platform === 'darwin') {
+    const image = `${dir}.dmg`;
+    if (run('hdiutil', ['create', '-size', '8m', '-fs', 'APFS', '-volname', 'flashcat-small', image])
+      && run('hdiutil', ['attach', '-nobrowse', '-mountpoint', dir, image])) {
+      return {
+        dir,
+        unmount: () => {
+          run('hdiutil', ['detach', dir, '-force']);
+          fs.rmSync(image, { force: true });
+          removeMountPoint(dir);
+        }
+      };
+    }
+    fs.rmSync(image, { force: true });
+  } else if (process.platform === 'linux' && run('sudo', ['-n', 'true'])) {
+    if (run('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o', `size=8m,uid=${process.getuid()},gid=${process.getgid()}`,
+      'flashcat-small', dir])) {
+      return { dir, unmount: () => { run('sudo', ['-n', 'umount', dir]); removeMountPoint(dir); } };
+    }
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  return null;
+}
+
+let nativeFailed = false;
+if (filter === '' || filter === 'native') {
+  const testBinary = path.join(outRoot, 'segment_store_test');
+  // FC_TEST_HOOKS: lets the tests move the wall clock segment_store.c reads.
+  compile(['-DFC_TEST_HOOKS', nativeTestSource, path.join(cppDir, 'segment_store.c'), '-o', testBinary]);
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'flashcat-native-'));
+  const small = mountSmallFileSystem();
+  try {
+    const result = spawnSync(testBinary, small !== null ? [scratch, small.dir] : [scratch], { stdio: 'inherit' });
+    nativeFailed = result.status !== 0;
+  } finally {
+    small?.unmount();
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 // ---- runtime module redirection ----
 const shimDir = path.join(scriptDir, 'shims');
 const Module = require('node:module');
@@ -100,10 +187,12 @@ const SHIM_MAP = {
   '@kit.BasicServicesKit': path.join(shimDir, 'kit-basicservices.js'),
   '@kit.CoreFileKit': path.join(shimDir, 'kit-corefile.js'),
   '@kit.CryptoArchitectureKit': path.join(shimDir, 'kit-crypto.js'),
+  '@kit.LocalizationKit': path.join(shimDir, 'kit-localization.js'),
   '@kit.NetworkKit': path.join(shimDir, 'kit-network.js'),
   '@kit.PerformanceAnalysisKit': path.join(shimDir, 'kit-performance.js'),
   '@kit.RemoteCommunicationKit': path.join(shimDir, 'kit-rcp.js'),
   '@ohos.app.ability.appRecovery': path.join(shimDir, 'app-recovery.js'),
+  'libflashcat_storage.so': path.join(shimDir, 'native-storage.js'),
   '@flashcatcloud/core': path.join(outRoot, 'flashcat-core', 'Index.js'),
   '@flashcatcloud/trace': path.join(outRoot, 'flashcat-trace', 'Index.js')
 };
@@ -113,6 +202,8 @@ Module._resolveFilename = function patched(request, ...rest) {
   }
   return originalResolve.call(this, request, ...rest);
 };
+
+process.env.FLASHCAT_TEST_STORAGE_ADDON = addonPath;
 
 // Isolated working dir for the node:fs-backed fileIo shim.
 process.env.FLASHCAT_TEST_FS_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'flashcat-unit-'));
@@ -153,5 +244,5 @@ for (const t of testFiles) {
 harness.__run().then((summary) => {
   console.log(`\n${summary.passed} passed, ${summary.failed} failed, ${testFiles.length} files`);
   fs.rmSync(process.env.FLASHCAT_TEST_FS_ROOT, { recursive: true, force: true });
-  process.exit(summary.failed > 0 || hadError ? 1 : 0);
+  process.exit(summary.failed > 0 || hadError || nativeFailed ? 1 : 0);
 });
