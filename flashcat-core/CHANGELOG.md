@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Removed `SdkCore.addUserProperties`: the intake stores only the user's id, name
+  and email (and the anonymous id). Set those with `setUserInfo`; put other
+  dimensions in global or event attributes. An app or library that implements
+  or mocks `SdkCore` can drop its `addUserProperties`. `setUserInfo` and its
+  `extraInfo` are unchanged.
+
 ## 0.9.0
 
 - Events are stored in memory-mapped files by a native library that ships in
