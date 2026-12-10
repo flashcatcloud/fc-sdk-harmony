@@ -420,10 +420,6 @@ export class ContextProvider {
     this.user = next;
   }
 
-  getUser(): UserInfo {
-    return this.user;
-  }
-
   updateFeatureContext(featureName: string, update: Record<string, Object>): void {
     const merged: Record<string, Object> = {};
     const existing: Record<string, Object> = this.featureContext[featureName] ?? {};
