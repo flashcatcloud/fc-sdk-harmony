@@ -8,6 +8,7 @@ import { FlashcatRum, RumConfigurationBuilder, GlobalRumMonitor, RumMonitor,
   BeforeSamplingContext } from '@flashcatcloud/rum';
 import { FlashcatTrace, TraceConfigurationBuilder } from '@flashcatcloud/trace';
 import { FlashcatCrash, CrashConfigurationBuilder, JsCrashPolicy } from '@flashcatcloud/crash';
+import { FlashcatSessionReplay, SessionReplayConfigurationBuilder, TextAndInputPrivacy } from '@flashcatcloud/session-replay';
 import { DemoConfig, DemoConfigLoader } from './DemoConfig';
 
 /**
@@ -34,7 +35,7 @@ export class DemoSdk {
   }
 
   /**
-   * Initialize the SDK and enable RUM + Trace + Crash. Idempotent.
+   * Initialize the SDK and enable RUM + Trace + Crash + Session Replay. Idempotent.
    * @param prod true → production site; false → staging
    * @param customEndpoint optional intake override (e.g. http://10.0.2.2:8080) for
    *        local capture/proxy debugging. Empty → use the site host.
@@ -115,6 +116,8 @@ export class DemoSdk {
       crashBuilder.setJsCrashPolicy(JsCrashPolicy.REPORT_AND_CONTINUE);
     }
     FlashcatCrash.enable(crashBuilder.build());
+    FlashcatSessionReplay.enable(new SessionReplayConfigurationBuilder(100)
+      .setTextAndInputPrivacy(TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).build());
 
     DemoSdk.initialized = true;
     const host: string = customEndpoint.length > 0 ? customEndpoint : (prod ? 'browser.flashcat.cloud' : 'jira.flashcat.cloud');

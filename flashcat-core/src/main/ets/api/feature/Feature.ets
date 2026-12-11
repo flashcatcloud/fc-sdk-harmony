@@ -5,6 +5,7 @@ export const RUM_FEATURE_NAME = 'rum';
 export const LOGS_FEATURE_NAME = 'logs';
 export const TRACE_FEATURE_NAME = 'trace';
 export const CRASH_FEATURE_NAME = 'crash';
+export const SESSION_REPLAY_FEATURE_NAME = 'session-replay';
 
 /**
  * A pluggable SDK feature (RUM, Logs, Trace, Crash...). Registered against the

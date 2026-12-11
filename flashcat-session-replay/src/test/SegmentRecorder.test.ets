@@ -1,0 +1,97 @@
+import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
+import { RumView, Segment, SegmentRecorder } from '../main/ets/internal/SegmentRecorder';
+import { Screen, Wireframe } from '../main/ets/internal/WireframeBuilder';
+
+function screenOf(color: string): Screen {
+  const box: Wireframe = { id: 2, type: 'shape', x: 0, y: 0, width: 10, height: 10, shapeStyle: { backgroundColor: color } };
+  return { width: 360, height: 780, wireframes: [box] };
+}
+
+class Harness {
+  view: RumView | null = { applicationId: 'app', sessionId: 's1', viewId: 'v1' };
+  time: number = 1000;
+  readonly uploaded: Segment[] = [];
+  readonly recorder: SegmentRecorder = new SegmentRecorder(() => this.view, (s: Segment) => this.uploaded.push(s),
+    () => this.time);
+}
+
+function types(segment: Segment): string {
+  return segment.records.map((r: Record<string, Object>) => {
+    const data: Record<string, Object> = r['data'] as Record<string, Object>;
+    return r['type'] === 11 ? `11/${data['source']}` : `${r['type']}`;
+  }).join(',');
+}
+
+export default function segmentRecorderTests(): void {
+  describe('SegmentRecorder', (): void => {
+    it('startsEveryViewWithAFullSnapshot', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.time = 1100;
+      h.recorder.onScreen(screenOf('#bb'));
+      h.time = 1200;
+      h.recorder.onTap(5.4, 6.6);
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(1);
+      const segment: Segment = h.uploaded[0];
+      expect(types(segment)).assertEqual('4,6,10,11/0,11/9,11/9');
+      expect(segment.start).assertEqual(1000);
+      expect(segment.end).assertEqual(1200);
+      expect(segment.records_count).assertEqual(6);
+      expect(segment.index_in_view).assertEqual(0);
+      expect(segment.view['id']).assertEqual('v1');
+      expect(segment.source).assertEqual('harmony');
+      const tap: Record<string, Object> = segment.records[4]['data'] as Record<string, Object>;
+      expect(tap['pointerEventType']).assertEqual('down');
+      expect(tap['x']).assertEqual(5);
+      expect(tap['y']).assertEqual(7);
+    });
+
+    it('nextSegmentReplaysTheCurrentScreen', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.flush();
+      // Nothing new since: no upload.
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(1);
+      h.time = 5000;
+      h.recorder.onTap(1, 1);
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect(types(h.uploaded[1])).assertEqual('4,6,10,11/9,11/9');
+      expect(h.uploaded[1].index_in_view).assertEqual(1);
+    });
+
+    it('cutsTheSegmentWhenTheViewChanges', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2' };
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect(h.uploaded[0].view['id']).assertEqual('v1');
+      expect(h.uploaded[1].view['id']).assertEqual('v2');
+      expect(h.uploaded[1].index_in_view).assertEqual(0);
+    });
+
+    it('followsAViewChangeWithoutARedraw', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2' };
+      h.recorder.onTap(1, 1);
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect(types(h.uploaded[1])).assertEqual('4,6,10,11/9,11/9');
+      expect(h.uploaded[1].view['id']).assertEqual('v2');
+    });
+
+    it('recordsNothingWithoutARumView', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.view = null;
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.onTap(1, 1);
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(0);
+    });
+  });
+}

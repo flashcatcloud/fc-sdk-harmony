@@ -1,0 +1,62 @@
+# Keep Session Replay public entry points readable for integrators.
+-keep-global-name
+  FlashcatSessionReplay
+  SessionReplayConfigurationBuilder
+  TextAndInputPrivacy
+-keep-property-name
+  enable
+# Replay records are serialized as they are: their field names are the
+# Session Replay wire format and must survive property obfuscation.
+-keep-property-name
+  application
+  session
+  view
+  start
+  end
+  records
+  records_count
+  index_in_view
+  has_full_snapshot
+  source
+  raw_segment_size
+  compressed_segment_size
+  type
+  timestamp
+  data
+  width
+  height
+  href
+  has_focus
+  wireframes
+  wireframe
+  previousId
+  adds
+  removes
+  updates
+  id
+  x
+  y
+  shapeStyle
+  backgroundColor
+  opacity
+  cornerRadius
+  border
+  color
+  text
+  textStyle
+  family
+  size
+  textPosition
+  padding
+  alignment
+  horizontal
+  vertical
+  label
+  pointerEventType
+  pointerType
+  pointerId
+  clip
+  top
+  bottom
+  left
+  right

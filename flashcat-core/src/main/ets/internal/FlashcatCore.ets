@@ -9,7 +9,8 @@ import { Configuration } from '../config/Configuration';
 import { intakeEndpoint } from '../FlashcatSite';
 import { TrackingConsent } from '../privacy/TrackingConsent';
 import { SdkCore, IntakeTarget } from '../api/SdkCore';
-import { Feature, FeatureScope, FeatureEventReceiver, EventWriter, RUM_FEATURE_NAME } from '../api/feature/Feature';
+import { Feature, FeatureScope, FeatureEventReceiver, EventWriter, RUM_FEATURE_NAME,
+  SESSION_REPLAY_FEATURE_NAME } from '../api/feature/Feature';
 import { FlashcatContext, UserInfo } from '../api/context/FlashcatContext';
 import { ContextProvider } from './context/ContextProvider';
 import { MessageBus } from './bus/MessageBus';
@@ -332,13 +333,13 @@ export class FlashcatCore implements SdkCore {
     return Array.from(this.windowContexts);
   }
 
-  /** The window stage of the ability whose context this is is up: RUM hooks its window. Once per stage. */
+  /** The window stage of the ability whose context this is is up: RUM and Session Replay hook its window. Once per stage. */
   private windowStageUp(context: Object | undefined): void {
     if (context === undefined || this.windowContexts.has(context)) {
       return;
     }
     this.windowContexts.add(context);
-    this.bus.send(RUM_FEATURE_NAME, { 'type': 'window_stage_created', 'context': context } as Record<string, Object>);
+    this.notifyWindowStage('window_stage_created', context);
   }
 
   /**
@@ -375,13 +376,19 @@ export class FlashcatCore implements SdkCore {
     }
   }
 
-  /** `ability`'s window stage is gone: RUM lets go of its window. Once per stage. */
+  /** `ability`'s window stage is gone: RUM and Session Replay let go of its window. Once per stage. */
   private windowStageGone(ability: UIAbility): void {
     const context: Object | undefined = ability.context as Object | undefined;
     if (context === undefined || !this.windowContexts.delete(context)) {
       return;
     }
-    this.bus.send(RUM_FEATURE_NAME, { 'type': 'window_stage_destroyed', 'context': context } as Record<string, Object>);
+    this.notifyWindowStage('window_stage_destroyed', context);
+  }
+
+  private notifyWindowStage(type: string, context: Object): void {
+    for (const feature of [RUM_FEATURE_NAME, SESSION_REPLAY_FEATURE_NAME]) {
+      this.bus.send(feature, { 'type': type, 'context': context } as Record<string, Object>);
+    }
   }
 
   isAppStateKnown(): boolean {
