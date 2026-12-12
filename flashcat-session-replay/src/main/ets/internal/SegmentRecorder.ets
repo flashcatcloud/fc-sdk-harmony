@@ -165,13 +165,16 @@ export class SegmentRecorder implements ScreenSink {
    */
   private followView(): boolean {
     const view: RumView | null = this.currentView();
-    if (this.view !== null && (view === null || view.viewId !== this.view.viewId ||
-      view.sessionId !== this.view.sessionId)) {
+    if (view === null) {
+      // Nothing recorded for now (consent refused, RUM between views): hand over what is held.
+      // The view is remembered, so if the same view comes back its numbering goes on.
+      this.ship(null);
+      this.screen = null;
+      return false;
+    }
+    if (this.view !== null && (view.viewId !== this.view.viewId || view.sessionId !== this.view.sessionId)) {
       this.ship(null);
       this.reset();
-    }
-    if (view === null) {
-      return false;
     }
     this.view = view;
     return true;

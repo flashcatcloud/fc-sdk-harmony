@@ -197,5 +197,19 @@ export default function segmentRecorderTests(): void {
       expect((h.uploaded[1].records[0]['data'] as Record<string, Object>)['width']).assertEqual(780);
       expect(h.uploaded[1].start).assertEqual(2000);
     });
+
+    it('keepsNumberingAViewThatComesBackAfterARefusal', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.flush();
+      // Consent refused, then granted again on the same view.
+      h.view = null;
+      h.recorder.flush();
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v1' };
+      h.recorder.onScreen(screenOf('#bb'));
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect(h.uploaded[1].index_in_view).assertEqual(1);
+    });
   });
 }
