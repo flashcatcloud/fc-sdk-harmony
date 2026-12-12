@@ -1,5 +1,5 @@
 import { UIContext, UIObserver, window } from '@kit.ArkUI';
-import { common } from '@kit.AbilityKit';
+import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { FlashcatLog } from '@flashcatcloud/core';
 import { buildScreen, INSPECTOR_FILTERS, Screen, TextAndInputPrivacy } from './WireframeBuilder';
 
@@ -74,6 +74,13 @@ export class WindowRecorder {
     }, Math.max(wait, 16));
   };
 
+  /** Whether the window shows in dark mode, which the materials of dialogs and sheets follow. */
+  private isDark(): boolean {
+    const host: Context | undefined = this.ui.getHostContext();
+    const mode: ConfigurationConstant.ColorMode | undefined = (host as common.UIAbilityContext | undefined)?.config?.colorMode;
+    return mode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+  }
+
   // Runs inside the app's click handling: whatever happens here stays here.
   private onClick = (event: ClickEvent): void => {
     try {
@@ -86,7 +93,7 @@ export class WindowRecorder {
   private capture(): void {
     const started: number = Date.now();
     try {
-      this.sink.onScreen(buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy));
+      this.sink.onScreen(buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy, this.isDark()));
     } catch (e) {
       FlashcatLog.e(`replay: capture failed: ${e instanceof Error ? e.message : 'error'}`);
     }

@@ -69,9 +69,16 @@ export interface InspectorNode {
 
 // Only these attributes are read; asking for fewer keeps the tree small.
 export const INSPECTOR_FILTERS: string[] = [
-  'backgroundColor', 'borderRadius', 'borderWidth', 'borderColor', 'opacity', 'visibility',
-  'content', 'label', 'text', 'placeholder', 'type', 'fontColor', 'fontSize', 'fontFamily', 'textAlign', 'clip'
+  'backgroundColor', 'backgroundBlurStyle', 'borderRadius', 'borderWidth', 'borderColor', 'opacity', 'visibility',
+  'content', 'label', 'text', 'placeholder', 'type', 'fontColor', 'fontSize', 'fontFamily', 'textAlign', 'clip',
+  // Controls that draw themselves from their state rather than from a background.
+  'isOn', 'select', 'checked', 'shape', 'selectedColor', 'unselectedColor', 'switchPointColor', 'pointRadius',
+  'radioStyle', 'indicatorType', 'value', 'total', 'color', 'constructor', 'trackThickness', 'trackColor',
+  'blockColor', 'blockSize'
 ];
+
+// Wireframe ids per inspector node: its box, its text, and two more for controls drawn in parts.
+const IDS_PER_NODE = 4;
 
 // Containers that clip their content whatever their `clip` attribute says.
 const CLIPPING_TYPES = new Set<string>(['Scroll', 'List', 'Grid', 'WaterFlow', 'Swiper', 'Tabs', 'Refresh']);
@@ -99,6 +106,10 @@ function clipOf(frame: number[], bounds: Bounds | undefined): WireframeClip | un
 }
 
 const TEXT_TYPES = new Set<string>(['Text', 'Span', 'Button', 'TextInput', 'TextArea', 'Search', 'SymbolGlyph']);
+// What an unset unselectedColor reads as; the switch then shows the theme's light grey track.
+const UNSET_COLOR = '#FF000000';
+const OFF_TRACK = '#0000001a';
+const CHECK_MARK = '\u2713';
 const INPUT_TYPES = new Set<string>(['TextInput', 'TextArea', 'Search']);
 const IMAGE_TYPES = new Set<string>(['Image', 'ImageSpan', 'ImageAnimator', 'XComponent', 'Canvas', 'Video', 'Web']);
 
@@ -198,6 +209,139 @@ function horizontalAlignment(textAlign: Object | undefined, type: string): strin
   return 'left';
 }
 
+function attrString(attrs: Record<string, Object>, key: string): string {
+  const v: Object | undefined = attrs[key];
+  return v === undefined || v === null ? '' : `${v}`;
+}
+
+function attrObject(attrs: Record<string, Object>, key: string): Record<string, Object> {
+  const v: Object | undefined = attrs[key];
+  if (typeof v === 'object' && v !== null) {
+    return v as Record<string, Object>;
+  }
+  const text: string = v === undefined || v === null ? '' : `${v}`;
+  if (text.startsWith('{')) {
+    try {
+      return JSON.parse(text) as Record<string, Object>;
+    } catch (_e) {
+      return {};
+    }
+  }
+  return {};
+}
+
+function box(id: number, x: number, y: number, width: number, height: number, color: string | undefined,
+  radius: number, border?: ShapeBorder): Wireframe {
+  const w: Wireframe = { id, type: 'shape', x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  if (color !== undefined) {
+    w.shapeStyle = { backgroundColor: color, opacity: 1, cornerRadius: radius };
+  } else if (radius > 0) {
+    w.shapeStyle = { cornerRadius: radius };
+  }
+  if (border !== undefined) {
+    w.border = border;
+  }
+  return w;
+}
+
+function mark(id: number, frame: number[], color: string): Wireframe {
+  return {
+    id, type: 'text', x: frame[0], y: frame[1], width: frame[2], height: frame[3], text: CHECK_MARK,
+    textStyle: { family: 'sans-serif', size: Math.max(8, Math.round(frame[3] * 0.7)), color },
+    textPosition: { padding: {} as Record<string, number>, alignment: { 'horizontal': 'center', 'vertical': 'center' } as Record<string, string> }
+  };
+}
+
+/**
+ * Controls whose look comes from their state and colours, not from a background
+ * (switches, check boxes, radios, sliders, progress bars), as boxes. Undefined
+ * for any other node. `base` is the node's first wireframe id.
+ */
+function controlWireframes(type: string, attrs: Record<string, Object>, frame: number[], base: number,
+  density: number): Wireframe[] | undefined {
+  const x: number = frame[0];
+  const y: number = frame[1];
+  const width: number = frame[2];
+  const height: number = frame[3];
+  const toggleType: string = attrString(attrs, 'type');
+  if ((type === 'Toggle' && toggleType.includes('Switch'))) {
+    const on: boolean = attrString(attrs, 'isOn') === 'true';
+    const unselected: string = attrString(attrs, 'unselectedColor');
+    const track: string | undefined = on ? toRgba(attrString(attrs, 'selectedColor')) :
+      (unselected === UNSET_COLOR || unselected.length === 0 ? OFF_TRACK : toRgba(unselected));
+    const radius: number = toVp(attrs['pointRadius'], density) || Math.max(1, height / 2 - 2);
+    const inset: number = Math.max(0, height / 2 - radius);
+    const thumbX: number = on ? x + width - inset - radius * 2 : x + inset;
+    return [
+      box(base, x, y, width, height, track, height / 2),
+      box(base + 2, thumbX, y + inset, radius * 2, radius * 2, toRgba(attrString(attrs, 'switchPointColor')) ?? '#ffffffff', radius)
+    ];
+  }
+  if (type === 'Checkbox' || type === 'Radio' || (type === 'Toggle' && toggleType.includes('Checkbox'))) {
+    const radioStyle: Record<string, Object> = attrObject(attrs, 'radioStyle');
+    const on: boolean = type === 'Radio' ? attrString(attrs, 'checked') === 'true' :
+      (attrString(attrs, 'select') === 'true' || attrString(attrs, 'isOn') === 'true');
+    const round: boolean = type === 'Radio' || attrString(attrs, 'shape') !== '1';
+    const size: number = Math.min(width, height) - 2;
+    const frameOf: number[] = [Math.round(x + (width - size) / 2), Math.round(y + (height - size) / 2), size, size];
+    const radius: number = round ? size / 2 : 4;
+    if (!on) {
+      const borderColor: string = toRgba(type === 'Radio' ? `${radioStyle['uncheckedBorderColor'] ?? ''}` :
+        attrString(attrs, 'unselectedColor')) ?? '#00000066';
+      return [box(base, frameOf[0], frameOf[1], size, size, undefined, radius, { color: borderColor, width: 1.5 })];
+    }
+    const fill: string = toRgba(type === 'Radio' ? `${radioStyle['checkedBackgroundColor'] ?? ''}` :
+      attrString(attrs, 'selectedColor')) ?? '#0a59f7ff';
+    const tick: string = toRgba(type === 'Radio' ? `${radioStyle['indicatorColor'] ?? ''}` : '') ?? '#ffffffff';
+    return [box(base, frameOf[0], frameOf[1], size, size, fill, radius), mark(base + 1, frameOf, tick)];
+  }
+  if (type === 'Slider') {
+    const range: Record<string, Object> = attrObject(attrs, 'constructor');
+    const min: number = Number(range['min'] ?? 0);
+    const max: number = Number(range['max'] ?? 100);
+    const fraction: number = max > min ? Math.min(1, Math.max(0, (Number(range['value'] ?? min) - min) / (max - min))) : 0;
+    const blockSize: Record<string, Object> = attrObject(attrs, 'blockSize');
+    const block: number = toVp(blockSize['width'], density) || 16;
+    const thickness: number = toVp(attrs['trackThickness'], density) || 4;
+    const left: number = x + block / 2;
+    const length: number = Math.max(0, width - block);
+    const trackY: number = y + (height - thickness) / 2;
+    return [
+      box(base, left, trackY, length, thickness, toRgba(attrString(attrs, 'trackColor')) ?? OFF_TRACK, thickness / 2),
+      box(base + 2, left, trackY, length * fraction, thickness, toRgba(attrString(attrs, 'selectedColor')) ?? '#0a59f7ff', thickness / 2),
+      box(base + 3, left + length * fraction - block / 2, y + (height - block) / 2, block, block,
+        toRgba(attrString(attrs, 'blockColor')) ?? '#ffffffff', block / 2, { color: OFF_TRACK, width: 1 })
+    ];
+  }
+  if (type === 'Progress' && (toggleType.includes('Linear') || toggleType.includes('Capsule'))) {
+    const total: number = Number(attrs['total'] ?? 100);
+    const fraction: number = total > 0 ? Math.min(1, Math.max(0, Number(attrs['value'] ?? 0) / total)) : 0;
+    return [
+      box(base, x, y, width, height, toRgba(attrString(attrs, 'backgroundColor')) ?? OFF_TRACK, height / 2),
+      box(base + 2, x, y, width * fraction, height, toRgba(attrString(attrs, 'color')) ?? '#007dffff', height / 2)
+    ];
+  }
+  return undefined;
+}
+
+/**
+ * The surface a background blur (the frosted material of dialogs, sheets and
+ * popups) shows over: the player cannot blur, so it is drawn nearly opaque, in
+ * the colour mode the material follows.
+ */
+function blurSurface(blur: Object | undefined, dark: boolean): string | undefined {
+  const style: Record<string, Object> = typeof blur === 'object' && blur !== null ? blur as Record<string, Object> : {};
+  const value: string = `${style['value'] ?? blur ?? ''}`;
+  if (value.length === 0 || value.includes('NONE')) {
+    return undefined;
+  }
+  const options: Record<string, Object> = typeof style['options'] === 'object' ? style['options'] as Record<string, Object> : {};
+  const mode: string = `${options['colorMode'] ?? ''}`;
+  const isDark: boolean = mode.includes('Dark') || (dark && !mode.includes('Light'));
+  const alpha: string = value.includes('THIN') ? 'cc' : 'f2';
+  return isDark ? `#2b2b2b${alpha}` : `#ffffff${alpha}`;
+}
+
 /** One window as the player draws it: its size in vp and its wireframes. */
 export interface Screen {
   width: number
@@ -209,7 +353,7 @@ export interface Screen {
  * Flattens the inspector tree into wireframes, parents before children (the
  * order they are drawn in). Invisible nodes and their subtrees are skipped.
  */
-export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy): Screen {
+export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark: boolean = false): Screen {
   const root = JSON.parse(treeJson) as InspectorNode;
   const density = parseFloat(root.$resolution ?? '1') || 1;
   const out: Wireframe[] = [];
@@ -234,9 +378,11 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy): Scr
         Math.min(own[2], bounds[2]), Math.min(own[3], bounds[3])];
     }
     const before = out.length;
+    // A control is drawn whole from its own state; its inner parts (a radio's tick image) are not.
+    let drawsItself: boolean = false;
     if (frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
-      const id = node.$ID * 2;
-      const background = toRgba(attrs['backgroundColor'] as string);
+      const id = node.$ID * IDS_PER_NODE;
+      const background = toRgba(attrs['backgroundColor'] as string) ?? blurSurface(attrs['backgroundBlurStyle'], dark);
       const borderWidth = toVp(attrs['borderWidth'], density);
       const borderColor = toRgba(attrs['borderColor'] as string);
       const shapeStyle: ShapeStyle | undefined = background ? {
@@ -247,7 +393,11 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy): Scr
       const border: ShapeBorder | undefined =
         borderWidth > 0 && borderColor ? { color: borderColor, width: borderWidth } : undefined;
 
-      if (IMAGE_TYPES.has(type)) {
+      const control: Wireframe[] | undefined = controlWireframes(type, attrs, frame, id, density);
+      if (control !== undefined) {
+        drawsItself = true;
+        control.forEach((w: Wireframe) => out.push(w));
+      } else if (IMAGE_TYPES.has(type)) {
         out.push({ id, type: 'placeholder', x: frame[0], y: frame[1], width: frame[2], height: frame[3], label: type === 'Web' ? 'WebView' : 'Image' });
       } else if (shapeStyle || border) {
         out.push({ id, type: 'shape', x: frame[0], y: frame[1], width: frame[2], height: frame[3], shapeStyle, border });
@@ -255,7 +405,7 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy): Scr
 
       // A Button built with a label carries it as `label`; one built around its
       // own children has no label and its texts come from those children.
-      const text = TEXT_TYPES.has(type) ? textOf(type, attrs, privacy) : undefined;
+      const text = TEXT_TYPES.has(type) && control === undefined ? textOf(type, attrs, privacy) : undefined;
       if (text !== undefined) {
         out.push({
           id: id + 1,
@@ -278,6 +428,9 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy): Scr
       for (let i = before; i < out.length; i++) {
         out[i].clip = clip;
       }
+    }
+    if (drawsItself) {
+      return;
     }
     for (const child of node.$children ?? []) {
       visit(child, childBounds);
