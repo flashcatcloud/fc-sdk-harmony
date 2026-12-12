@@ -1,14 +1,32 @@
 import { UIContext } from '@kit.ArkUI';
 import {
-  Feature, FeatureEventReceiver, FlashcatLog, SdkCore, SESSION_REPLAY_FEATURE_NAME
+  EventWriter, Feature, FeatureEventReceiver, FeatureScope, FlashcatContext, FlashcatLog, SdkCore,
+  SESSION_REPLAY_FEATURE_NAME
 } from '@flashcatcloud/core';
 import { SessionReplayConfiguration } from '../SessionReplayConfiguration';
 import { RumView, Segment, SegmentRecorder } from './SegmentRecorder';
-import { SegmentUploader } from './SegmentUploader';
+import { ReplayBatchSender } from './ReplayBatchSender';
 import { uiContextOf, WindowRecorder } from './WindowRecorder';
 
 // A segment is cut at least this often, so a replay is never far behind the session.
 const FLUSH_INTERVAL_MS = 5000;
+
+/**
+ * Whether a session is recorded, drawn from its id: the same answer in every
+ * process the session lives through, so a relaunch inside a session does not
+ * leave holes in its replay. Independent of RUM's own draw.
+ */
+export function isSessionRecorded(sessionId: string, sampleRate: number): boolean {
+  if (sampleRate >= 100) {
+    return true;
+  }
+  if (sampleRate <= 0) {
+    return false;
+  }
+  const hex: string = sessionId.replace(/-/g, '');
+  const n: number = parseInt(hex.substring(hex.length - 8), 16);
+  return !isNaN(n) && n / 0xffffffff * 100 < sampleRate;
+}
 
 /**
  * Records every window of the app while a sampled RUM session is running.
@@ -16,6 +34,7 @@ const FLUSH_INTERVAL_MS = 5000;
  */
 export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   readonly name: string = SESSION_REPLAY_FEATURE_NAME;
+  readonly sendBatch: (events: string[]) => Promise<number>;
   private readonly core: SdkCore;
   private readonly configuration: SessionReplayConfiguration;
   private readonly segments: SegmentRecorder;
@@ -30,8 +49,25 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   constructor(core: SdkCore, configuration: SessionReplayConfiguration) {
     this.core = core;
     this.configuration = configuration;
-    const uploader: SegmentUploader = new SegmentUploader(core);
-    this.segments = new SegmentRecorder(() => this.currentView(), (segment: Segment) => uploader.enqueue(segment));
+    const sender: ReplayBatchSender = new ReplayBatchSender(core);
+    this.sendBatch = (events: string[]): Promise<number> => sender.send(events);
+    this.segments = new SegmentRecorder(() => this.currentView(), (segment: Segment) => this.write(segment));
+  }
+
+  /**
+   * Stores a segment: the core uploads it from disk, so it survives the app
+   * being killed or offline, and follows tracking consent like any event.
+   */
+  private write(segment: Segment): void {
+    const scope: FeatureScope | null = this.core.getFeature(this.name);
+    if (scope === null) {
+      return;
+    }
+    scope.withWriteContext((_context: FlashcatContext, writer: EventWriter) => {
+      if (!writer.write(segment as Object as Record<string, Object>, true)) {
+        FlashcatLog.d(`replay: segment not stored (${segment.records_count} records)`);
+      }
+    });
   }
 
   onInitialize(): void {
@@ -55,6 +91,11 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   }
 
   onReceive(event: Record<string, Object>): void {
+    if (event['type'] === 'app_background') {
+      // The process may be frozen or killed from here on: store what is recorded.
+      this.segments.flush();
+      return;
+    }
     const context: Object | undefined = event['context'];
     if (context === undefined) {
       return;
@@ -109,7 +150,7 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     }
     if (sessionId !== this.sampledSessionId) {
       this.sampledSessionId = sessionId;
-      this.sessionRecorded = Math.random() * 100 < this.configuration.replaySampleRate;
+      this.sessionRecorded = isSessionRecorded(sessionId, this.configuration.replaySampleRate);
     }
     return this.sessionRecorded ? { applicationId, sessionId, viewId } : null;
   }

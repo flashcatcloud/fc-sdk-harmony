@@ -8,6 +8,10 @@ const FULL_SNAPSHOT = 10;
 const INCREMENTAL_SNAPSHOT = 11;
 const SOURCE_MUTATION = 0;
 const SOURCE_POINTER_INTERACTION = 9;
+// A segment is handed over once its records reach this many characters, well
+// inside what storage takes for one event (MAX_EVENT_BYTES, in UTF-8 bytes,
+// where a character can take three).
+export const SEGMENT_MAX_CHARS = 128 * 1024;
 
 /** The RUM session and view the screen belongs to right now, or null when RUM records nothing. */
 export interface RumView {
@@ -43,6 +47,8 @@ export class SegmentRecorder implements ScreenSink {
   private screen: Screen | null = null;
   private records: Record<string, Object>[] = [];
   private indexInView: number = 0;
+  // Characters of the records so far, as JSON.
+  private size: number = 0;
   // Whether the segment holds anything not uploaded yet (beyond the snapshot it starts with).
   private pending: boolean = false;
 
@@ -74,6 +80,9 @@ export class SegmentRecorder implements ScreenSink {
       'updates': mutations.updates
     };
     this.push(INCREMENTAL_SNAPSHOT, timestamp, data);
+    if (this.size >= SEGMENT_MAX_CHARS) {
+      this.ship();
+    }
   }
 
   onTap(x: number, y: number): void {
@@ -157,6 +166,7 @@ export class SegmentRecorder implements ScreenSink {
     this.view = null;
     this.screen = null;
     this.records = [];
+    this.size = 0;
     this.indexInView = 0;
     this.pending = false;
   }
@@ -164,6 +174,7 @@ export class SegmentRecorder implements ScreenSink {
   private startSegment(screen: Screen, timestamp: number): void {
     this.screen = screen;
     this.records = [];
+    this.size = 0;
     this.pending = false;
     this.push(META, timestamp, { 'width': screen.width, 'height': screen.height, 'href': '' });
     this.push(FOCUS, timestamp, { 'has_focus': true });
@@ -172,7 +183,9 @@ export class SegmentRecorder implements ScreenSink {
   }
 
   private push(type: number, timestamp: number, data: Record<string, Object>): void {
-    this.records.push({ 'type': type, 'timestamp': timestamp, 'data': data });
+    const record: Record<string, Object> = { 'type': type, 'timestamp': timestamp, 'data': data };
+    this.records.push(record);
+    this.size += JSON.stringify(record).length + 1;
     this.pending = true;
   }
 

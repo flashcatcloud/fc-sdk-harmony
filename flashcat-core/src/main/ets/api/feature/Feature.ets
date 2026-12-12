@@ -17,6 +17,14 @@ export interface Feature {
   onInitialize(): void;
   /** Called on SDK stop. Tear down instrumentation and flush. */
   onStop(): void;
+  /**
+   * Sends one stored batch (its events, as written, oldest first) for a feature
+   * whose intake does not take the NDJSON batch request (Session Replay's
+   * multipart segments). Resolves to the HTTP status, or 0 when the request got
+   * no answer; the core retries, backs off and deletes the batch from it exactly
+   * as for its own request. Without it, batches go to `/api/v2/<feature name>`.
+   */
+  readonly sendBatch?: (events: string[]) => Promise<number>;
 }
 
 /**

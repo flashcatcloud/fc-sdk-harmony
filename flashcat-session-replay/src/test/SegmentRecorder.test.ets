@@ -1,5 +1,5 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
-import { RumView, Segment, SegmentRecorder } from '../main/ets/internal/SegmentRecorder';
+import { RumView, Segment, SEGMENT_MAX_CHARS, SegmentRecorder } from '../main/ets/internal/SegmentRecorder';
 import { Screen, Wireframe } from '../main/ets/internal/WireframeBuilder';
 
 function screenOf(color: string): Screen {
@@ -92,6 +92,27 @@ export default function segmentRecorderTests(): void {
       h.recorder.onTap(1, 1);
       h.recorder.flush();
       expect(h.uploaded.length).assertEqual(0);
+    });
+
+    it('handsOverASegmentThatGrowsTooBig', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      // Each screen changes a long text: about 10 KB of mutations per capture.
+      const long: string = 'x'.repeat(10 * 1024);
+      let captures: number = 0;
+      while (h.uploaded.length === 0 && captures < 100) {
+        captures++;
+        h.time += 100;
+        const text: Wireframe = { id: 3, type: 'text', x: 0, y: 0, width: 10, height: 10, text: `${captures}${long}` };
+        h.recorder.onScreen({ width: 360, height: 780, wireframes: [text] });
+      }
+      expect(h.uploaded.length).assertEqual(1);
+      const size: number = JSON.stringify(h.uploaded[0].records).length;
+      expect(size >= SEGMENT_MAX_CHARS && size < SEGMENT_MAX_CHARS + 16 * 1024).assertTrue();
+      // The next segment starts from the screen as it is, and plays on its own.
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(1);
+      expect(h.uploaded[0].index_in_view).assertEqual(0);
     });
   });
 }

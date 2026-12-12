@@ -16,7 +16,7 @@ import { ContextProvider } from './context/ContextProvider';
 import { MessageBus } from './bus/MessageBus';
 import { FilePersistenceStrategy } from './persistence/FilePersistenceStrategy';
 import { CrashPendingStore, CRASH_STORAGE_TARGET } from './persistence/CrashPendingStore';
-import { DataUploader } from './upload/DataUploader';
+import { BatchUploader, DataUploader, FeatureBatchUploader } from './upload/DataUploader';
 import { UploadScheduler } from './upload/UploadScheduler';
 import { DeferredUploadWorkRegistrar, DeferredUploadWorkOptions } from './upload/DeferredUploadWorkRegistrar';
 import { FlashcatLog } from './FlashcatLog';
@@ -155,6 +155,8 @@ export class FlashcatCore implements SdkCore {
           // here the process may be frozen at any moment: whatever RUM is timing now
           // may not be completed until the app is brought back.
           this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
+          // Session Replay writes the segment it is recording, so the flush seals it.
+          this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
           this.flushAll();
         }
       };
@@ -268,11 +270,10 @@ export class FlashcatCore implements SdkCore {
     } else if (this.consent === TrackingConsent.NOT_GRANTED) {
       persistence.wipeAll(); // sticky revocation: leftover batches are refused data
     }
-    const uploader: DataUploader = new DataUploader(
-      this.configuration,
-      FlashcatCore.trackPathFor(feature.name),
-      () => this.contextProvider.snapshot()
-    );
+    const uploader: BatchUploader = feature.sendBatch !== undefined
+      ? new FeatureBatchUploader(feature.sendBatch)
+      : new DataUploader(this.configuration, FlashcatCore.trackPathFor(feature.name),
+        () => this.contextProvider.snapshot());
     const scheduler: UploadScheduler =
       new UploadScheduler(persistence, uploader, this.configuration.uploadFrequency,
         this.configuration.batchProcessingLevel);
@@ -653,6 +654,11 @@ export class FlashcatCore implements SdkCore {
       for (const name of names) {
         if (name === 'crash-pending') {
           continue; // not an upload dir (incident sidecars)
+        }
+        if (name === SESSION_REPLAY_FEATURE_NAME) {
+          // Its batches need the feature's own request, which this process does
+          // not load: they wait for the app's next launch.
+          continue;
         }
         let isDir: boolean = false;
         try {
