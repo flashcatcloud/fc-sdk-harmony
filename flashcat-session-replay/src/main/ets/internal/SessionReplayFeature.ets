@@ -1,7 +1,7 @@
 import { UIContext } from '@kit.ArkUI';
 import {
   EventWriter, Feature, FeatureEventReceiver, FeatureScope, FlashcatContext, FlashcatLog, SdkCore,
-  SESSION_REPLAY_FEATURE_NAME
+  SESSION_REPLAY_FEATURE_NAME, TrackingConsent
 } from '@flashcatcloud/core';
 import { SessionReplayConfiguration } from '../SessionReplayConfiguration';
 import { RumView, Segment, SegmentRecorder } from './SegmentRecorder';
@@ -99,9 +99,20 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   }
 
   onReceive(event: Record<string, Object>): void {
-    if (event['type'] === 'app_background' || event['type'] === 'sdk_stopping') {
-      // The process may be frozen or killed, or storage closed, from here on: store what is recorded.
+    const type: Object | undefined = event['type'];
+    if (type === 'app_background' || type === 'sdk_stopping') {
+      // The process may be frozen or killed, or storage closed, from here on: store what is
+      // recorded. The next segment starts when the app shows something again.
+      this.segments.pause();
+      return;
+    }
+    if (type === 'flush') {
+      // Flashcat.flush(), also on the way down after a crash.
       this.segments.flush();
+      return;
+    }
+    if (type === 'consent_revoked' || type === 'data_cleared') {
+      this.segments.discard();
       return;
     }
     const context: Object | undefined = event['context'];
@@ -144,6 +155,9 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
 
   /** The RUM view being recorded, or null when RUM has none or this session is not recorded. */
   private currentView(): RumView | null {
+    if (this.core.getTrackingConsent() === TrackingConsent.NOT_GRANTED) {
+      return null;
+    }
     const rum: Record<string, Object> | undefined = this.core.getContext().featureContext['rum'];
     if (rum === undefined) {
       return null;

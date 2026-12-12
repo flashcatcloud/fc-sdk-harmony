@@ -7,6 +7,8 @@ import { buildScreen, INSPECTOR_FILTERS, Screen, TextAndInputPrivacy } from './W
 export interface ScreenSink {
   onScreen(screen: Screen): void
   onTap(x: number, y: number): void
+  /** False while nothing would be recorded (session not sampled, no view, consent refused): no capture then. */
+  isRecording(): boolean
 }
 
 // Reading the inspector tree takes a few milliseconds on the main thread; at
@@ -21,7 +23,11 @@ export function uiContextOf(context: Object): Promise<UIContext> {
   if (context instanceof UIContext) {
     return Promise.resolve(context);
   }
-  return window.getLastWindow(context as common.BaseContext).then((win: window.Window) => win.getUIContext());
+  try {
+    return window.getLastWindow(context as common.BaseContext).then((win: window.Window) => win.getUIContext());
+  } catch (e) {
+    return Promise.reject(e instanceof Error ? e : new Error('no window'));
+  }
 }
 
 /**
@@ -58,12 +64,17 @@ export class WindowRecorder {
   }
 
   stop(): void {
-    this.observer.off('willDraw', this.onDraw);
-    this.observer.off('didLayout', this.onDraw);
-    this.observer.off('willClick', this.onClick);
     if (this.timer !== -1) {
       clearTimeout(this.timer);
       this.timer = -1;
+    }
+    try {
+      this.observer.off('willDraw', this.onDraw);
+      this.observer.off('didLayout', this.onDraw);
+      this.observer.off('willClick', this.onClick);
+    } catch (e) {
+      // The window is already gone, and its observer with it.
+      FlashcatLog.d(`replay: window observer not released: ${e instanceof Error ? e.message : 'error'}`);
     }
   }
 
@@ -72,7 +83,8 @@ export class WindowRecorder {
     if (this.timer !== -1) {
       return;
     }
-    const wait: number = Math.max(0, this.lastCaptureMs + this.gapMs - Date.now());
+    // Bounded by the gap, so a clock set back does not hold captures off.
+    const wait: number = Math.min(this.gapMs, Math.max(0, this.lastCaptureMs + this.gapMs - Date.now()));
     this.timer = setTimeout(() => {
       this.timer = -1;
       this.capture();
@@ -98,6 +110,11 @@ export class WindowRecorder {
   private capture(): void {
     const started: number = Date.now();
     try {
+      if (!this.sink.isRecording()) {
+        // Sampled out, between views or refused: reading the screen would only be thrown away.
+        this.lastCaptureMs = started;
+        return;
+      }
       this.sink.onScreen(buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy, this.isDark()));
     } catch (e) {
       FlashcatLog.e(`replay: capture failed: ${e instanceof Error ? e.message : 'error'}`);

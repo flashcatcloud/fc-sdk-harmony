@@ -70,26 +70,30 @@ export class SegmentRecorder implements ScreenSink {
     }
     if (screen.width !== this.screen.width || screen.height !== this.screen.height) {
       // Rotated or resized: the size is only said at the start of a segment.
-      this.ship();
-      this.startSegment(screen, timestamp);
+      this.ship(screen);
       this.pending = true;
       return;
     }
     const mutations: WireframeMutations | undefined = diffWireframes(this.screen.wireframes, screen.wireframes);
-    this.screen = screen;
     if (mutations === undefined) {
+      this.screen = screen;
       return;
     }
-    const data: Record<string, Object> = {
+    const record: Record<string, Object> = this.recordOf(INCREMENTAL_SNAPSHOT, timestamp, {
       'source': SOURCE_MUTATION,
       'adds': mutations.adds,
       'removes': mutations.removes,
       'updates': mutations.updates
-    };
-    this.push(INCREMENTAL_SNAPSHOT, timestamp, data);
-    if (this.size >= SEGMENT_MAX_CHARS) {
-      this.ship();
+    });
+    const size: number = JSON.stringify(record).length + 1;
+    if (this.size + size > SEGMENT_MAX_CHARS) {
+      // Full: the next segment starts from this screen, which already holds the change.
+      this.ship(screen);
+      this.pending = true;
+      return;
     }
+    this.screen = screen;
+    this.add(record, size);
   }
 
   onTap(x: number, y: number): void {
@@ -116,7 +120,28 @@ export class SegmentRecorder implements ScreenSink {
    */
   flush(): void {
     this.followView();
-    this.ship();
+    this.ship(this.screen);
+  }
+
+  /**
+   * Hands the segment over and records nothing more until the next capture
+   * (the app went to the background or the SDK stops): the next segment starts
+   * when the app shows something again, not now.
+   */
+  pause(): void {
+    this.followView();
+    this.ship(null);
+    this.screen = null;
+  }
+
+  /** Forgets what is held and not handed over yet (consent revoked, data cleared). */
+  discard(): void {
+    this.reset();
+  }
+
+  /** Whether anything captured now would be recorded: RUM keeps the session and has a view. */
+  isRecording(): boolean {
+    return this.currentView() !== null;
   }
 
   /**
@@ -128,7 +153,7 @@ export class SegmentRecorder implements ScreenSink {
     const view: RumView | null = this.currentView();
     if (this.view !== null && (view === null || view.viewId !== this.view.viewId ||
       view.sessionId !== this.view.sessionId)) {
-      this.ship();
+      this.ship(null);
       this.reset();
     }
     if (view === null) {
@@ -138,8 +163,8 @@ export class SegmentRecorder implements ScreenSink {
     return true;
   }
 
-  /** Hands the segment over if it holds anything new, then starts the next one from the current screen. */
-  private ship(): void {
+  /** Hands the segment over if it holds anything new, then starts the next one from `next`, if any. */
+  private ship(next: Screen | null): void {
     if (!this.pending || this.view === null || this.screen === null) {
       return;
     }
@@ -159,7 +184,13 @@ export class SegmentRecorder implements ScreenSink {
       records: records
     });
     this.indexInView++;
-    this.startSegment(this.screen, this.now());
+    if (next !== null) {
+      this.startSegment(next, this.now());
+    } else {
+      this.records = [];
+      this.size = 0;
+      this.pending = false;
+    }
   }
 
   private reset(): void {
@@ -182,10 +213,18 @@ export class SegmentRecorder implements ScreenSink {
     this.pending = false;
   }
 
+  private recordOf(type: number, timestamp: number, data: Record<string, Object>): Record<string, Object> {
+    return { 'type': type, 'timestamp': timestamp, 'data': data };
+  }
+
   private push(type: number, timestamp: number, data: Record<string, Object>): void {
-    const record: Record<string, Object> = { 'type': type, 'timestamp': timestamp, 'data': data };
+    const record: Record<string, Object> = this.recordOf(type, timestamp, data);
+    this.add(record, JSON.stringify(record).length + 1);
+  }
+
+  private add(record: Record<string, Object>, size: number): void {
     this.records.push(record);
-    this.size += JSON.stringify(record).length + 1;
+    this.size += size;
     this.pending = true;
   }
 

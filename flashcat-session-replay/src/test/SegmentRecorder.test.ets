@@ -117,11 +117,15 @@ export default function segmentRecorderTests(): void {
       }
       expect(h.uploaded.length).assertEqual(1);
       const size: number = JSON.stringify(h.uploaded[0].records).length;
-      expect(size >= SEGMENT_MAX_CHARS && size < SEGMENT_MAX_CHARS + 16 * 1024).assertTrue();
-      // The next segment starts from the screen as it is, and plays on its own.
-      h.recorder.flush();
-      expect(h.uploaded.length).assertEqual(1);
+      // Handed over before the change that would overflow it, never after.
+      expect(size <= SEGMENT_MAX_CHARS && size > SEGMENT_MAX_CHARS - 16 * 1024).assertTrue();
       expect(h.uploaded[0].index_in_view).assertEqual(0);
+      // The next segment starts from the screen that did not fit, and plays on its own.
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect(types(h.uploaded[1])).assertEqual('4,6,10');
+      const snapshot: Wireframe[] = (h.uploaded[1].records[2]['data'] as Record<string, Object>)['wireframes'] as Wireframe[];
+      expect(snapshot[0].text?.startsWith(`${captures}x`)).assertTrue();
     });
 
     it('startsANewSegmentWhenTheScreenChangesSize', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -139,6 +143,35 @@ export default function segmentRecorderTests(): void {
       expect(meta['width']).assertEqual(780);
       expect(h.uploaded[1].start).assertEqual(1200);
       expect(h.uploaded[1].index_in_view).assertEqual(1);
+    });
+
+    it('pausesUntilTheAppShowsSomethingAgain', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.pause();
+      expect(h.uploaded.length).assertEqual(1);
+      // Ten minutes in the background: no segment spans them.
+      h.time = 601000;
+      h.recorder.onTap(1, 1);
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(1);
+      h.recorder.onScreen(screenOf('#bb'));
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect(h.uploaded[1].start).assertEqual(601000);
+      expect(h.uploaded[1].index_in_view).assertEqual(1);
+    });
+
+    it('discardsWhatIsHeldWhenConsentIsRevoked', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.onTap(1, 1);
+      h.recorder.discard();
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(0);
+      expect(h.recorder.isRecording()).assertTrue();
+      h.view = null;
+      expect(h.recorder.isRecording()).assertFalse();
     });
   });
 }

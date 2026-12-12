@@ -270,5 +270,27 @@ export default function wireframeBuilderTests(): void {
       // Hidden with no frame of its own: still nothing from inside it.
       expect(JSON.stringify(screen.wireframes).includes('secret')).assertFalse();
     });
+
+    it('readsPerEdgeBordersAndMasksRichEditorsAndClipsControlParts', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tree: string = JSON.stringify({
+        '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1', '$children': [
+          { '$type': 'Row', '$ID': 1, '$rect': '[0.00, 0.00],[400.00,40.00]', '$attrs': {
+            'backgroundColor': '#FFFFFFFF', 'borderWidth': { 'top': '2.00vp', 'left': '2.00vp' },
+            'borderColor': { 'top': '#FFFF0000', 'left': '#FFFF0000' } } },
+          { '$type': 'RichEditor', '$ID': 2, '$rect': '[0.00, 40.00],[400.00,100.00]', '$attrs': {}, '$children': [
+            { '$type': 'Span', '$ID': 3, '$rect': '[0.00, 40.00],[200.00,100.00]', '$attrs': { 'content': 'typed by me' } }] },
+          { '$type': 'Scroll', '$ID': 4, '$rect': '[0.00, 190.00],[400.00,400.00]', '$attrs': {}, '$children': [
+            { '$type': 'Slider', '$ID': 5, '$rect': '[0.00, 180.00],[400.00,220.00]', '$attrs': { 'value': '50', 'min': '0', 'max': '100' } }] }
+        ]
+      });
+      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL_INPUTS);
+      expect(byId(screen, 4)?.border?.color).assertEqual('#ff0000ff');
+      expect(byId(screen, 4)?.border?.width).assertEqual(2);
+      expect(byId(screen, 13)?.text).assertEqual('***');
+      // The slider box is cut 10 vp at the top; its 4 vp track lower down shows whole.
+      const track: Wireframe | undefined = byId(screen, 20);
+      expect(track !== undefined).assertTrue();
+      expect(track?.clip).assertUndefined();
+    });
   });
 }

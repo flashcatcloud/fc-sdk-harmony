@@ -457,6 +457,7 @@ export class FlashcatCore implements SdkCore {
       // RUM may still hold events in memory that have not reached a batch;
       // those are the refused user's data as much as the batches are.
       this.bus.send(RUM_FEATURE_NAME, { 'type': 'consent_revoked' } as Record<string, Object>);
+      this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'consent_revoked' } as Record<string, Object>);
       this.deferredUploadRegistrar.deregister(this.deferredWorkOptions());
     } else {
       // → PENDING: stop uploading; new events buffer separately until a decision.
@@ -485,6 +486,7 @@ export class FlashcatCore implements SdkCore {
     this.bus.send(CRASH_STORAGE_TARGET, { 'type': 'crash_storage_wipe' } as Record<string, Object>);
     this.contextProvider.forgetPersistedIdentity();
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'data_cleared' } as Record<string, Object>);
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'data_cleared' } as Record<string, Object>);
   }
 
   getIntakeTarget(): IntakeTarget {
@@ -597,6 +599,8 @@ export class FlashcatCore implements SdkCore {
     // Sent under PENDING consent too: those writes land in the pending buffer
     // and migrate on GRANTED — they must carry the final time_spent as well.
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'keep_alive' } as Record<string, Object>);
+    // Session Replay stores the segment it is recording (the last seconds before a crash, too).
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'flush' } as Record<string, Object>);
     if (this.consent !== TrackingConsent.GRANTED) {
       return;
     }
@@ -624,6 +628,8 @@ export class FlashcatCore implements SdkCore {
       return;
     }
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'keep_alive' } as Record<string, Object>);
+    // Session Replay stores the segment it is recording (the last seconds before a crash, too).
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'flush' } as Record<string, Object>);
     if (this.consent !== TrackingConsent.GRANTED) {
       return;
     }

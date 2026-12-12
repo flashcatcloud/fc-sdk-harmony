@@ -97,7 +97,8 @@ type Bounds = number[];
 
 /** The part of `frame` ([x, y, width, height]) outside `bounds` (none outside a clipping container), or null when nothing of it is left. */
 function clipOf(frame: number[], bounds: Bounds | undefined): WireframeClip | undefined | null {
-  if (bounds === undefined) {
+  if (bounds === undefined || frame[2] <= 0 || frame[3] <= 0) {
+    // A zero-size wrapper is not culled: what it holds may still show.
     return undefined;
   }
   const clip: WireframeClip = {
@@ -123,11 +124,25 @@ const INPUT_TYPES = new Set<string>(['TextInput', 'TextArea', 'Search']);
 // SymbolGlyph is an icon drawn from a symbol font: its "text" is a code point no browser can show.
 const IMAGE_TYPES = new Set<string>(['Image', 'ImageSpan', 'ImageAnimator', 'XComponent', 'Canvas', 'Video', 'Web',
   'SymbolGlyph']);
-const SENSITIVE_INPUT = /password|email|phone/i;
+const SENSITIVE_INPUT = /password|email|phone|one_?time/i;
 
 /** "#AARRGGBB" (ArkUI) -> "#RRGGBBAA" (replay format); undefined when fully transparent. */
-export function toRgba(argb: string | undefined): string | undefined {
-  if (!argb || !argb.startsWith('#')) {
+/** One value of a per-edge or per-corner attribute (`{ top, ... }` / `{ topLeft, ... }`); the replay format has one. */
+function oneEdge(value: Object): Object | undefined {
+  const edges = value as Record<string, Object>;
+  return edges['top'] ?? edges['topLeft'] ?? edges['left'];
+}
+
+export function toRgba(value: Object | undefined): string | undefined {
+  if (value !== undefined && value !== null && typeof value === 'object') {
+    const edge: Object | undefined = oneEdge(value);
+    return edge === undefined || typeof edge === 'object' ? undefined : toRgba(edge);
+  }
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const argb: string = value as string;
+  if (!argb.startsWith('#')) {
     return undefined;
   }
   const hex = argb.substring(1);
@@ -150,9 +165,12 @@ export function toVp(value: Object | undefined, density: number): number {
     return value as number;
   }
   if (typeof value === 'object') {
-    // borderRadius may be per corner; the replay format has one radius.
-    const corners = value as Record<string, Object>;
-    return toVp(corners['topLeft'], density);
+    // Per corner or per edge; the replay format has one value.
+    const edge: Object | undefined = oneEdge(value);
+    return edge === undefined || typeof edge === 'object' ? 0 : toVp(edge, density);
+  }
+  if (typeof value !== 'string') {
+    return 0;
   }
   const s = value as string;
   const n = parseFloat(s);
@@ -182,7 +200,12 @@ function mask(text: string): string {
   return text.replace(/\S/g, 'x');
 }
 
-function textOf(type: string, attrs: Record<string, Object>, privacy: TextAndInputPrivacy): string | undefined {
+function textOf(type: string, attrs: Record<string, Object>, privacy: TextAndInputPrivacy,
+  typedIn: boolean): string | undefined {
+  if (typedIn && privacy === TextAndInputPrivacy.MASK_ALL_INPUTS) {
+    // The spans of a rich editor are what the user typed.
+    return '***';
+  }
   if (INPUT_TYPES.has(type)) {
     const value = (attrs['text'] as string) ?? '';
     // Passwords, e-mail addresses and phone numbers are what MASK_SENSITIVE_INPUTS hides.
@@ -369,7 +392,7 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
   const root = JSON.parse(treeJson) as InspectorNode;
   const density = parseFloat(root.$resolution ?? '1') || 1;
   const out: Wireframe[] = [];
-  const visit = (node: InspectorNode, bounds: Bounds | undefined) => {
+  const visit = (node: InspectorNode, bounds: Bounds | undefined, typedIn: boolean) => {
     const attrs = node.$attrs ?? {};
     const visibility = `${attrs['visibility'] ?? ''}`;
     const opacity = attrs['opacity'] === undefined ? 1 : Number(attrs['opacity']);
@@ -402,9 +425,9 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
     let drawsItself: boolean = false;
     if (frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
       const id = node.$ID * IDS_PER_NODE;
-      const background = toRgba(attrs['backgroundColor'] as string) ?? blurSurface(attrs['backgroundBlurStyle'], dark);
+      const background = toRgba(attrs['backgroundColor']) ?? blurSurface(attrs['backgroundBlurStyle'], dark);
       const borderWidth = toVp(attrs['borderWidth'], density);
-      const borderColor = toRgba(attrs['borderColor'] as string);
+      const borderColor = toRgba(attrs['borderColor']);
       const shapeStyle: ShapeStyle | undefined = background ? {
         backgroundColor: background,
         opacity: opacity,
@@ -425,7 +448,7 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
 
       // A Button built with a label carries it as `label`; one built around its
       // own children has no label and its texts come from those children.
-      const text = TEXT_TYPES.has(type) && control === undefined ? textOf(type, attrs, privacy) : undefined;
+      const text = TEXT_TYPES.has(type) && control === undefined ? textOf(type, attrs, privacy, typedIn) : undefined;
       if (text !== undefined) {
         out.push({
           id: id + 1,
@@ -435,7 +458,7 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
           textStyle: {
             family: fontFamily(attrs['fontFamily'] as string),
             size: toVp(attrs['fontSize'], density) || 16,
-            color: toRgba(attrs['fontColor'] as string) ?? '#000000ff'
+            color: toRgba(attrs['fontColor']) ?? '#000000ff'
           },
           textPosition: {
             padding: INPUT_TYPES.has(type) ? { 'left': 12, 'right': 12 } as Record<string, number> : {} as Record<string, number>,
@@ -444,16 +467,23 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
         });
       }
     }
-    if (clip !== undefined) {
-      for (let i = before; i < out.length; i++) {
-        out[i].clip = clip;
+    if (bounds !== undefined) {
+      // Each part of a control is clipped on its own: a slider's thin track may show where its box is cut.
+      for (let i = out.length - 1; i >= before; i--) {
+        const w: Wireframe = out[i];
+        const own: WireframeClip | undefined | null = clipOf([w.x, w.y, w.width, w.height], bounds);
+        if (own === null) {
+          out.splice(i, 1);
+        } else {
+          w.clip = own;
+        }
       }
     }
     if (drawsItself) {
       return;
     }
     for (const child of node.$children ?? []) {
-      visit(child, childBounds);
+      visit(child, childBounds, typedIn || type === 'RichEditor');
     }
   };
   const width: number = Math.round(parseFloat(root.width ?? '0') / density);
@@ -462,7 +492,7 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
   // of a swiper, content below an unscrolled column) is not on screen.
   const windowBounds: Bounds | undefined = width > 0 && height > 0 ? [0, 0, width, height] : undefined;
   for (const child of root.$children ?? []) {
-    visit(child, windowBounds);
+    visit(child, windowBounds, false);
   }
   return {
     width,

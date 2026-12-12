@@ -3,8 +3,19 @@
   FlashcatSessionReplay
   SessionReplayConfigurationBuilder
   TextAndInputPrivacy
+  SESSION_REPLAY_HIDDEN
 -keep-property-name
   enable
+  setTextAndInputPrivacy
+  build
+# The ArkUI inspector tree is parsed from JSON: its keys are read by name.
+-keep-property-name
+  $type
+  $ID
+  $rect
+  $attrs
+  $children
+  $resolution
 # Replay records are serialized as they are: their field names are the
 # Session Replay wire format and must survive property obfuscation.
 -keep-property-name
