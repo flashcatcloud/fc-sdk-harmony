@@ -25,6 +25,8 @@ them; nothing else needs to be wired.
 - Taps. Swipes and scrolls show as the content moving.
 - Images, icons, canvases, videos and web views as grey placeholders.
 - Not recorded: toasts and other system windows, the keyboard.
+- One window at a time: an app showing several windows at once (split screen
+  on a tablet or 2-in-1) replays them as one, mixed together.
 
 ## Privacy
 
