@@ -8,5 +8,11 @@
 - Text privacy levels: `MASK_ALL` (default), `MASK_ALL_INPUTS`,
   `MASK_SENSITIVE_INPUTS`. Password fields are always masked. Images, canvases,
   videos and web views are recorded as placeholders.
+- Switches, check boxes, radios, sliders, progress bars, and the cards of
+  dialogs, alerts and sheets are drawn.
+- `SESSION_REPLAY_HIDDEN`: a component whose id starts with it is replayed as a
+  Hidden box, with nothing inside it recorded.
+- Segments are stored on the device and uploaded with the SDK's other data, so
+  they survive the app being killed or offline.
 - Swipes are not recorded yet: the system reports gestures to an observer only
   from API 19.
