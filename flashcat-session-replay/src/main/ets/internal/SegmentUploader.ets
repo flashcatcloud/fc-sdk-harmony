@@ -35,7 +35,7 @@ export function multipartBody(segment: Segment, compressed: Uint8Array, rawSize:
       'Content-Type: application/octet-stream\r\n\r\n'),
     compressed,
     encoder.encodeInto(`\r\n--${boundary}\r\nContent-Disposition: form-data; name="event"; filename="blob"\r\n` +
-      `Content-Type: application/json; charset=utf-8\r\n\r\n${JSON.stringify([metadata])}\r\n--${boundary}--\r\n`)
+      `Content-Type: application/json; charset=utf-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}--\r\n`)
   ];
   let length: number = 0;
   parts.forEach((p: Uint8Array) => length += p.byteLength);
