@@ -4,6 +4,15 @@
  * vp, the same records the Android and iOS SDKs produce.
  */
 
+/**
+ * Give a component an id (`.id()`) that starts with this, and the replay shows
+ * a grey "Hidden" box in its place: nothing inside it is recorded, whatever
+ * the text and input privacy. For content that is sensitive without being an
+ * input, such as a card or account number. Ids need not be unique, so a list
+ * can use `${SESSION_REPLAY_HIDDEN}-card-${index}`.
+ */
+export const SESSION_REPLAY_HIDDEN: string = 'fc-sr-hidden';
+
 export enum TextAndInputPrivacy {
   MASK_SENSITIVE_INPUTS = 'mask_sensitive_inputs',
   MASK_ALL_INPUTS = 'mask_all_inputs',
@@ -69,7 +78,7 @@ export interface InspectorNode {
 
 // Only these attributes are read; asking for fewer keeps the tree small.
 export const INSPECTOR_FILTERS: string[] = [
-  'backgroundColor', 'backgroundBlurStyle', 'borderRadius', 'borderWidth', 'borderColor', 'opacity', 'visibility',
+  'id', 'backgroundColor', 'backgroundBlurStyle', 'borderRadius', 'borderWidth', 'borderColor', 'opacity', 'visibility',
   'content', 'label', 'text', 'placeholder', 'type', 'fontColor', 'fontSize', 'fontFamily', 'textAlign', 'clip',
   // Controls that draw themselves from their state rather than from a background.
   'isOn', 'select', 'checked', 'shape', 'selectedColor', 'unselectedColor', 'switchPointColor', 'pointRadius',
@@ -105,13 +114,16 @@ function clipOf(frame: number[], bounds: Bounds | undefined): WireframeClip | un
   return clip;
 }
 
-const TEXT_TYPES = new Set<string>(['Text', 'Span', 'Button', 'TextInput', 'TextArea', 'Search', 'SymbolGlyph']);
+const TEXT_TYPES = new Set<string>(['Text', 'Span', 'Button', 'TextInput', 'TextArea', 'Search']);
 // What an unset unselectedColor reads as; the switch then shows the theme's light grey track.
 const UNSET_COLOR = '#FF000000';
 const OFF_TRACK = '#0000001a';
 const CHECK_MARK = '\u2713';
 const INPUT_TYPES = new Set<string>(['TextInput', 'TextArea', 'Search']);
-const IMAGE_TYPES = new Set<string>(['Image', 'ImageSpan', 'ImageAnimator', 'XComponent', 'Canvas', 'Video', 'Web']);
+// SymbolGlyph is an icon drawn from a symbol font: its "text" is a code point no browser can show.
+const IMAGE_TYPES = new Set<string>(['Image', 'ImageSpan', 'ImageAnimator', 'XComponent', 'Canvas', 'Video', 'Web',
+  'SymbolGlyph']);
+const SENSITIVE_INPUT = /password|email|phone/i;
 
 /** "#AARRGGBB" (ArkUI) -> "#RRGGBBAA" (replay format); undefined when fully transparent. */
 export function toRgba(argb: string | undefined): string | undefined {
@@ -175,7 +187,7 @@ function textOf(type: string, attrs: Record<string, Object>, privacy: TextAndInp
     const value = (attrs['text'] as string) ?? '';
     // Passwords, e-mail addresses and phone numbers are what MASK_SENSITIVE_INPUTS hides.
     const inputType = `${attrs['type'] ?? ''}`;
-    const isPassword = inputType.includes('Password') || inputType.includes('Email') || inputType.includes('Phone');
+    const isPassword = SENSITIVE_INPUT.test(inputType);
     if (value.length === 0) {
       // A hint is not user input.
       const hint = (attrs['placeholder'] as string) ?? '';
@@ -376,6 +388,14 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
       const own: Bounds = [frame[0], frame[1], frame[0] + frame[2], frame[1] + frame[3]];
       childBounds = bounds === undefined ? own : [Math.max(own[0], bounds[0]), Math.max(own[1], bounds[1]),
         Math.min(own[2], bounds[2]), Math.min(own[3], bounds[3])];
+    }
+    if (frame && `${attrs['id'] ?? ''}`.startsWith(SESSION_REPLAY_HIDDEN)) {
+      // Hidden by the app: a box where it is, nothing from inside it.
+      if (frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
+        out.push({ id: node.$ID * IDS_PER_NODE, type: 'placeholder', x: frame[0], y: frame[1], width: frame[2],
+          height: frame[3], label: 'Hidden', clip });
+      }
+      return;
     }
     const before = out.length;
     // A control is drawn whole from its own state; its inner parts (a radio's tick image) are not.

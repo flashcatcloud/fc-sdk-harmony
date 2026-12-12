@@ -1,5 +1,6 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import {
+  SESSION_REPLAY_HIDDEN,
   buildScreen, diffWireframes, Screen, TextAndInputPrivacy, toRgba, toVp, Wireframe, WireframeMutations
 } from '../main/ets/internal/WireframeBuilder';
 
@@ -218,6 +219,37 @@ export default function wireframeBuilderTests(): void {
       expect(byId(screen, 32)?.shapeStyle?.backgroundColor).assertEqual('#fffffff2');
       expect(byId(screen, 32)?.shapeStyle?.cornerRadius).assertEqual(32);
       expect(byId(buildScreen(tree, TextAndInputPrivacy.MASK_ALL, true), 32)?.shapeStyle?.backgroundColor).assertEqual('#2b2b2bf2');
+    });
+
+    it('hidesWhatTheAppMarksHidden', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tree: string = JSON.stringify({
+        '$resolution': '2.000000', 'width': '800.000000', 'height': '1600.000000', '$children': [{
+          '$type': 'Column', '$ID': 1, '$rect': '[0.00, 0.00],[800.00,1600.00]', '$attrs': {}, '$children': [
+            { '$type': 'Row', '$ID': 2, '$rect': '[0.00, 100.00],[800.00,200.00]',
+              '$attrs': { 'id': `${SESSION_REPLAY_HIDDEN}-card-0`, 'backgroundColor': '#FFFFFFFF' },
+              '$children': [{ '$type': 'Text', '$ID': 3, '$rect': '[0.00, 100.00],[800.00,200.00]',
+                '$attrs': { 'content': '6222 0000 1111 2222' } }] },
+            { '$type': 'TextInput', '$ID': 4, '$rect': '[0.00, 300.00],[800.00,400.00]',
+              '$attrs': { 'text': '123456', 'type': 'InputType.NUMBER_PASSWORD' } },
+            { '$type': 'SymbolGlyph', '$ID': 5, '$rect': '[0.00, 500.00],[48.00,548.00]', '$attrs': { 'content': '\uf0001' } },
+            { '$type': 'Text', '$ID': 6, '$rect': '[0.00, 600.00],[800.00,700.00]', '$attrs': { 'id': 'card-title', 'content': 'Card' } }
+          ]
+        }]
+      });
+      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      expect(byId(screen, 8)?.type).assertEqual('placeholder');
+      expect(byId(screen, 8)?.label).assertEqual('Hidden');
+      expect(byId(screen, 8)?.y).assertEqual(50);
+      // Nothing from inside it: not its background, not its text.
+      expect(byId(screen, 13)).assertUndefined();
+      expect(JSON.stringify(screen.wireframes).includes('6222')).assertFalse();
+      // A numeric password is a password.
+      expect(byId(screen, 17)?.text).assertEqual('***');
+      // An icon glyph is an image, not text.
+      expect(byId(screen, 20)?.type).assertEqual('placeholder');
+      expect(byId(screen, 21)).assertUndefined();
+      // Other ids change nothing.
+      expect(byId(screen, 25)?.text).assertEqual('Card');
     });
   });
 }
