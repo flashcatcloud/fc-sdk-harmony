@@ -36,6 +36,8 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   readonly name: string = SESSION_REPLAY_FEATURE_NAME;
   readonly sendBatch: (events: string[]) => Promise<number>;
   private readonly core: SdkCore;
+  // Between app_background and app_foreground: a new window does not resume recording then.
+  private inBackground: boolean = false;
   private readonly configuration: SessionReplayConfiguration;
   private readonly segments: SegmentRecorder;
   private readonly windows: Map<Object, WindowRecorder | null> = new Map<Object, WindowRecorder | null>();
@@ -101,10 +103,12 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   onReceive(event: Record<string, Object>): void {
     const type: Object | undefined = event['type'];
     if (type === 'app_foreground') {
+      this.inBackground = false;
       this.segments.resume();
       return;
     }
     if (type === 'app_background' || type === 'sdk_stopping') {
+      this.inBackground = true;
       // Nothing is recorded until the app is back: no segment spans the time away.
       // The process may be frozen or killed, or storage closed, from here on: store what is
       // recorded. The next segment starts when the app shows something again.
@@ -125,7 +129,9 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
       return;
     }
     if (event['type'] === 'window_stage_created') {
-      this.segments.resume();
+      if (!this.inBackground) {
+        this.segments.resume();
+      }
       this.attach(context);
     } else if (event['type'] === 'window_stage_destroyed') {
       this.windows.get(context)?.stop();

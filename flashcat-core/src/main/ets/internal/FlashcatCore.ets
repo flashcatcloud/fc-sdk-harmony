@@ -235,6 +235,7 @@ export class FlashcatCore implements SdkCore {
               this.appStateKnown = true;
               // Launched in the background: it can be frozen like a backgrounded app.
               this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
+              this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
             }
             return;
           }
@@ -292,6 +293,10 @@ export class FlashcatCore implements SdkCore {
       // remaining registered, exactly as before this guard — only the throw
       // into the host's enable call is gone.
       FlashcatLog.usage(`registerFeature: ${feature.name} failed to initialize: ${error instanceof Error ? error.message : 'error'}`);
+    }
+    if (feature.name === SESSION_REPLAY_FEATURE_NAME && this.appStateKnown && !this.appForeground) {
+      // Enabled while the app is in the background: it records nothing until the app comes back.
+      this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
     }
     if (this.consent === TrackingConsent.GRANTED) {
       scheduler.start();
