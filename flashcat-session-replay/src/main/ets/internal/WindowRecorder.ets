@@ -12,6 +12,9 @@ export interface ScreenSink {
 // Reading the inspector tree takes a few milliseconds on the main thread; at
 // most this often, however busy the screen is.
 const CAPTURE_INTERVAL_MS = 100;
+// A capture is followed by at least this many times its own duration without
+// one, so recording never takes more than about a tenth of the main thread.
+const CAPTURE_COST_FACTOR = 10;
 
 /** The UIContext of an ability's window (what the core reports as a window context). */
 export function uiContextOf(context: Object): Promise<UIContext> {
@@ -32,6 +35,8 @@ export class WindowRecorder {
   private readonly sink: ScreenSink;
   private timer: number = -1;
   private lastCaptureMs: number = 0;
+  // The quiet time owed after the last capture.
+  private gapMs: number = CAPTURE_INTERVAL_MS;
 
   constructor(ui: UIContext, privacy: TextAndInputPrivacy, sink: ScreenSink) {
     this.ui = ui;
@@ -62,23 +67,34 @@ export class WindowRecorder {
     if (this.timer !== -1) {
       return;
     }
-    const wait: number = Math.max(0, this.lastCaptureMs + CAPTURE_INTERVAL_MS - Date.now());
+    const wait: number = Math.max(0, this.lastCaptureMs + this.gapMs - Date.now());
     this.timer = setTimeout(() => {
       this.timer = -1;
       this.capture();
     }, Math.max(wait, 16));
   };
 
+  // Runs inside the app's click handling: whatever happens here stays here.
   private onClick = (event: ClickEvent): void => {
-    this.sink.onTap(event.windowX, event.windowY);
+    try {
+      this.sink.onTap(event.windowX, event.windowY);
+    } catch (e) {
+      FlashcatLog.e(`replay: tap not recorded: ${e instanceof Error ? e.message : 'error'}`);
+    }
   };
 
   private capture(): void {
-    this.lastCaptureMs = Date.now();
+    const started: number = Date.now();
     try {
       this.sink.onScreen(buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy));
     } catch (e) {
       FlashcatLog.e(`replay: capture failed: ${e instanceof Error ? e.message : 'error'}`);
+    }
+    this.lastCaptureMs = Date.now();
+    const cost: number = this.lastCaptureMs - started;
+    this.gapMs = Math.max(CAPTURE_INTERVAL_MS, cost * CAPTURE_COST_FACTOR);
+    if (cost > 16) {
+      FlashcatLog.d(`replay: capture took ${cost} ms, next in ${this.gapMs} ms at the earliest`);
     }
   }
 }

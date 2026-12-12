@@ -296,25 +296,61 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy): Scr
 export interface WireframeMutations {
   adds: Record<string, Object>[]
   removes: Record<string, number>[]
-  updates: Wireframe[]
+  updates: Record<string, Object>[]
+}
+
+function fieldsOf(w: Wireframe): Record<string, Object> {
+  return w as Object as Record<string, Object>;
+}
+
+/** The fields a wireframe sets, so a field that went away can be told apart from one that changed. */
+function shapeOf(w: Wireframe): string {
+  return Object.keys(fieldsOf(w)).filter((k: string) => fieldsOf(w)[k] !== undefined).sort().join(',');
+}
+
+/**
+ * What changed in a wireframe that kept its fields: its id and type (the
+ * player needs the type to apply a text) and each top-level field whose value
+ * changed, nested ones whole. Undefined when nothing changed.
+ */
+function updateOf(before: Wireframe, after: Wireframe): Record<string, Object> | undefined {
+  const old: Record<string, Object> = fieldsOf(before);
+  const now: Record<string, Object> = fieldsOf(after);
+  const update: Record<string, Object> = { 'id': after.id, 'type': after.type };
+  let changed: boolean = false;
+  for (const key of Object.keys(now)) {
+    const value: Object = now[key];
+    if (key === 'id' || key === 'type' || value === undefined) {
+      continue;
+    }
+    const same: boolean = typeof value === 'object' ? JSON.stringify(old[key]) === JSON.stringify(value) : old[key] === value;
+    if (!same) {
+      update[key] = value;
+      changed = true;
+    }
+  }
+  return changed ? update : undefined;
 }
 
 /**
  * The incremental change from one screen to the next, or undefined when
- * nothing changed. A wireframe that moved in the drawing order is removed and
- * added again so the player keeps the order.
+ * nothing changed. An update carries only what changed, so a wireframe that
+ * lost a field (its border, clip or background) or changed type is removed and
+ * added again, as is one that moved in the drawing order.
  */
 export function diffWireframes(before: Wireframe[], after: Wireframe[]): WireframeMutations | undefined {
   const previous = new Map<number, Wireframe>();
   before.forEach((w) => previous.set(w.id, w));
   const kept = new Set<number>();
-  // Wireframes present in both, in the new order; drop those whose relative order changed.
+  // Wireframes present in both with the same fields, in the new order; drop those whose relative order changed.
   const beforeOrder = new Map<number, number>();
   before.forEach((w, i) => beforeOrder.set(w.id, i));
   let lastIndex = -1;
   for (const w of after) {
     const index = beforeOrder.get(w.id);
-    if (index !== undefined && index > lastIndex) {
+    const old = previous.get(w.id);
+    if (index !== undefined && old !== undefined && index > lastIndex && old.type === w.type &&
+      shapeOf(old) === shapeOf(w)) {
       kept.add(w.id);
       lastIndex = index;
     }
@@ -324,7 +360,7 @@ export function diffWireframes(before: Wireframe[], after: Wireframe[]): Wirefra
     return remove;
   });
   const adds: Record<string, Object>[] = [];
-  const updates: Wireframe[] = [];
+  const updates: Record<string, Object>[] = [];
   let previousId: number | undefined = undefined;
   for (const w of after) {
     if (!kept.has(w.id)) {
@@ -333,8 +369,11 @@ export function diffWireframes(before: Wireframe[], after: Wireframe[]): Wirefra
         add['previousId'] = previousId;
       }
       adds.push(add);
-    } else if (JSON.stringify(previous.get(w.id)) !== JSON.stringify(w)) {
-      updates.push(w);
+    } else {
+      const update = updateOf(previous.get(w.id) as Wireframe, w);
+      if (update !== undefined) {
+        updates.push(update);
+      }
     }
     previousId = w.id;
   }

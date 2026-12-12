@@ -75,7 +75,13 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     for (const context of this.core.liveWindowContexts()) {
       this.attach(context);
     }
-    this.flushTimer = setInterval(() => this.segments.flush(), FLUSH_INTERVAL_MS);
+    this.flushTimer = setInterval(() => {
+      try {
+        this.segments.flush();
+      } catch (e) {
+        FlashcatLog.e(`replay: flush failed: ${e instanceof Error ? e.message : 'error'}`);
+      }
+    }, FLUSH_INTERVAL_MS);
     FlashcatLog.d(`replay: enabled (sampleRate=${this.configuration.replaySampleRate})`);
   }
 

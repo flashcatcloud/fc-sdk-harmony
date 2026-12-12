@@ -127,7 +127,9 @@ export default function wireframeBuilderTests(): void {
       expect(m?.adds.length).assertEqual(1);
       expect(m?.adds[0]['previousId']).assertEqual(1);
       expect(m?.updates.length).assertEqual(1);
-      expect(m?.updates[0].id).assertEqual(2);
+      expect(m?.updates[0]['id']).assertEqual(2);
+      // Only what changed, plus the id and type.
+      expect(Object.keys(m?.updates[0] ?? {}).sort().join(',')).assertEqual('id,shapeStyle,type');
     });
 
     it('readdsWireframesThatChangedOrder', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -136,6 +138,30 @@ export default function wireframeBuilderTests(): void {
       expect(m?.removes.length).assertEqual(1);
       expect(m?.adds.length).assertEqual(1);
       expect(m?.adds[0]['previousId']).assertEqual(2);
+    });
+
+    it('updatesOnlyTheFieldsThatChanged', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const text: Wireframe = {
+        id: 5, type: 'text', x: 0, y: 100, width: 50, height: 20, text: 'a',
+        textStyle: { family: 'sans-serif', size: 14, color: '#000000ff' }
+      };
+      const scrolled: Wireframe = {
+        id: 5, type: 'text', x: 0, y: 60, width: 50, height: 20, text: 'b',
+        textStyle: { family: 'sans-serif', size: 14, color: '#000000ff' }
+      };
+      const m: WireframeMutations | undefined = diffWireframes([text], [scrolled]);
+      expect(m?.adds.length).assertEqual(0);
+      expect(JSON.stringify(m?.updates)).assertEqual('[{"id":5,"type":"text","y":60,"text":"b"}]');
+    });
+
+    it('readdsAWireframeThatLostAField', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const bordered: Wireframe = { id: 1, type: 'shape', x: 0, y: 0, width: 10, height: 10, border: { color: '#000000ff', width: 1 } };
+      const plain: Wireframe = { id: 1, type: 'shape', x: 0, y: 0, width: 10, height: 10, shapeStyle: { backgroundColor: '#ffffffff' } };
+      const m: WireframeMutations | undefined = diffWireframes([bordered, shape(2, '#bb')], [plain, shape(2, '#bb')]);
+      expect(m?.removes[0]['id']).assertEqual(1);
+      expect(m?.adds.length).assertEqual(1);
+      expect(m?.adds[0]['previousId']).assertUndefined();
+      expect(m?.updates.length).assertEqual(0);
     });
   });
 }
