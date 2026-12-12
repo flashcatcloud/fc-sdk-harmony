@@ -145,6 +145,7 @@ export class FlashcatCore implements SdkCore {
           // RUM decides whether this is worth a request (see the console's
           // refresh_on_foreground) — the core just says when.
           this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_foreground' } as Record<string, Object>);
+          this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_foreground' } as Record<string, Object>);
         },
         onApplicationBackground: () => {
           this.appStateObserved = true;

@@ -292,5 +292,17 @@ export default function wireframeBuilderTests(): void {
       expect(track !== undefined).assertTrue();
       expect(track?.clip).assertUndefined();
     });
+
+    it('keepsAChildThatReachesBackIntoView', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tree: string = JSON.stringify({
+        '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1', '$children': [{
+          '$type': 'Stack', '$ID': 1, '$rect': '[0.00, -300.00],[400.00,-100.00]', '$attrs': { 'backgroundColor': '#FF000000' },
+          '$children': [{ '$type': 'Row', '$ID': 2, '$rect': '[0.00, 100.00],[400.00,200.00]', '$attrs': { 'backgroundColor': '#FF2563EB' } }]
+        }]
+      });
+      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL);
+      expect(byId(screen, 4)).assertUndefined();
+      expect(byId(screen, 8)?.shapeStyle?.backgroundColor).assertEqual('#2563ebff');
+    });
   });
 }

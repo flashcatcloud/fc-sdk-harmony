@@ -202,7 +202,7 @@ function mask(text: string): string {
 
 function textOf(type: string, attrs: Record<string, Object>, privacy: TextAndInputPrivacy,
   typedIn: boolean): string | undefined {
-  if (typedIn && privacy === TextAndInputPrivacy.MASK_ALL_INPUTS) {
+  if (typedIn && privacy !== TextAndInputPrivacy.MASK_SENSITIVE_INPUTS) {
     // The spans of a rich editor are what the user typed.
     return '***';
   }
@@ -370,7 +370,7 @@ function blurSurface(blur: Object | undefined, dark: boolean): string | undefine
   if (value.length === 0 || value.includes('NONE')) {
     return undefined;
   }
-  const options: Record<string, Object> = typeof style['options'] === 'object' ? style['options'] as Record<string, Object> : {};
+  const options: Record<string, Object> = typeof style['options'] === 'object' && style['options'] !== null ? style['options'] as Record<string, Object> : {};
   const mode: string = `${options['colorMode'] ?? ''}`;
   const isDark: boolean = mode.includes('Dark') || (dark && !mode.includes('Light'));
   const alpha: string = value.includes('THIN') ? 'cc' : 'f2';
@@ -401,20 +401,24 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
     }
     const type = node.$type ?? '';
     const frame = parseRect(node.$rect, density);
-    const clip = frame ? clipOf(frame, bounds) : undefined;
-    if (clip === null) {
-      // Scrolled out of its container: neither it nor anything inside it shows.
+    const found = frame ? clipOf(frame, bounds) : undefined;
+    const clipsChildren: boolean = CLIPPING_TYPES.has(type) || `${attrs['clip'] ?? ''}` === 'true';
+    if (found === null && clipsChildren) {
+      // Scrolled out of its container, and it cuts off what it holds: nothing inside shows.
       return;
     }
+    // Out of view but not clipping: it is not drawn, but a child may reach back into view.
+    const offscreen: boolean = found === null;
+    const clip: WireframeClip | undefined = found === null ? undefined : found;
     let childBounds: Bounds | undefined = bounds;
-    if (frame && (CLIPPING_TYPES.has(type) || `${attrs['clip'] ?? ''}` === 'true')) {
+    if (frame && clipsChildren) {
       const own: Bounds = [frame[0], frame[1], frame[0] + frame[2], frame[1] + frame[3]];
       childBounds = bounds === undefined ? own : [Math.max(own[0], bounds[0]), Math.max(own[1], bounds[1]),
         Math.min(own[2], bounds[2]), Math.min(own[3], bounds[3])];
     }
     if (`${attrs['id'] ?? ''}`.startsWith(SESSION_REPLAY_HIDDEN)) {
       // Hidden by the app: a box where it is (when it says where), never anything from inside it.
-      if (frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
+      if (!offscreen && frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
         out.push({ id: node.$ID * IDS_PER_NODE, type: 'placeholder', x: frame[0], y: frame[1], width: frame[2],
           height: frame[3], label: 'Hidden', clip });
       }
@@ -423,7 +427,7 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
     const before = out.length;
     // A control is drawn whole from its own state; its inner parts (a radio's tick image) are not.
     let drawsItself: boolean = false;
-    if (frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
+    if (!offscreen && frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
       const id = node.$ID * IDS_PER_NODE;
       const background = toRgba(attrs['backgroundColor']) ?? blurSurface(attrs['backgroundBlurStyle'], dark);
       const borderWidth = toVp(attrs['borderWidth'], density);

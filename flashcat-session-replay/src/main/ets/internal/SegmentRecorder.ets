@@ -51,6 +51,8 @@ export class SegmentRecorder implements ScreenSink {
   private size: number = 0;
   // Whether the segment holds anything not uploaded yet (beyond the snapshot it starts with).
   private pending: boolean = false;
+  // Between pause() and resume(): the app is in the background or has no window.
+  private paused: boolean = false;
 
   constructor(currentView: () => RumView | null, upload: (segment: Segment) => void, now: () => number = Date.now) {
     this.currentView = currentView;
@@ -59,7 +61,7 @@ export class SegmentRecorder implements ScreenSink {
   }
 
   onScreen(screen: Screen): void {
-    if (!this.followView()) {
+    if (this.paused || !this.followView()) {
       return;
     }
     const timestamp: number = this.now();
@@ -132,16 +134,28 @@ export class SegmentRecorder implements ScreenSink {
     this.followView();
     this.ship(null);
     this.screen = null;
+    this.paused = true;
   }
 
-  /** Forgets what is held and not handed over yet (consent revoked, data cleared). */
+  /** The app shows something again: the next capture starts a segment. */
+  resume(): void {
+    this.paused = false;
+  }
+
+  /**
+   * Forgets what is held and not handed over yet (consent revoked, data cleared).
+   * The view goes on, and so does its segment numbering.
+   */
   discard(): void {
-    this.reset();
+    this.screen = null;
+    this.records = [];
+    this.size = 0;
+    this.pending = false;
   }
 
-  /** Whether anything captured now would be recorded: RUM keeps the session and has a view. */
+  /** Whether anything captured now would be recorded: not paused, RUM keeps the session and has a view. */
   isRecording(): boolean {
-    return this.currentView() !== null;
+    return !this.paused && this.currentView() !== null;
   }
 
   /**
@@ -166,6 +180,10 @@ export class SegmentRecorder implements ScreenSink {
   /** Hands the segment over if it holds anything new, then starts the next one from `next`, if any. */
   private ship(next: Screen | null): void {
     if (!this.pending || this.view === null || this.screen === null) {
+      // Nothing new to hand over, but a screen that could not be added as a change still starts the next segment.
+      if (next !== null && next !== this.screen && this.view !== null) {
+        this.startSegment(next, this.now());
+      }
       return;
     }
     const records: Record<string, Object>[] = this.records;

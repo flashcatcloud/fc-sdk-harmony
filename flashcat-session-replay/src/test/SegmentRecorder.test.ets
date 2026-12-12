@@ -153,8 +153,12 @@ export default function segmentRecorderTests(): void {
       // Ten minutes in the background: no segment spans them.
       h.time = 601000;
       h.recorder.onTap(1, 1);
+      // A capture that fires in the background records nothing.
+      h.recorder.onScreen(screenOf('#ab'));
+      expect(h.recorder.isRecording()).assertFalse();
       h.recorder.flush();
       expect(h.uploaded.length).assertEqual(1);
+      h.recorder.resume();
       h.recorder.onScreen(screenOf('#bb'));
       h.recorder.flush();
       expect(h.uploaded.length).assertEqual(2);
@@ -162,16 +166,36 @@ export default function segmentRecorderTests(): void {
       expect(h.uploaded[1].index_in_view).assertEqual(1);
     });
 
-    it('discardsWhatIsHeldWhenConsentIsRevoked', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+    it('discardsWhatIsHeldButKeepsCountingTheView', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const h: Harness = new Harness();
       h.recorder.onScreen(screenOf('#aa'));
       h.recorder.onTap(1, 1);
+      h.recorder.flush();
+      h.recorder.onTap(1, 1);
       h.recorder.discard();
       h.recorder.flush();
-      expect(h.uploaded.length).assertEqual(0);
+      expect(h.uploaded.length).assertEqual(1);
+      // The view goes on: its next segment is numbered after the ones already sent.
+      h.recorder.onScreen(screenOf('#bb'));
+      h.recorder.flush();
+      expect(h.uploaded[1].index_in_view).assertEqual(1);
       expect(h.recorder.isRecording()).assertTrue();
       h.view = null;
       expect(h.recorder.isRecording()).assertFalse();
+    });
+
+    it('startsFromAScreenThatDoesNotFitRightAfterAFlush', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(1);
+      // Rotated with nothing new since the flush: the new size still starts a segment.
+      h.time = 2000;
+      h.recorder.onScreen({ width: 780, height: 360, wireframes: screenOf('#bb').wireframes });
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect((h.uploaded[1].records[0]['data'] as Record<string, Object>)['width']).assertEqual(780);
+      expect(h.uploaded[1].start).assertEqual(2000);
     });
   });
 }

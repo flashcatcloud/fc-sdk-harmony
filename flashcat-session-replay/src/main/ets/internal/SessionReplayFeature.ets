@@ -100,7 +100,12 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
 
   onReceive(event: Record<string, Object>): void {
     const type: Object | undefined = event['type'];
+    if (type === 'app_foreground') {
+      this.segments.resume();
+      return;
+    }
     if (type === 'app_background' || type === 'sdk_stopping') {
+      // Nothing is recorded until the app is back: no segment spans the time away.
       // The process may be frozen or killed, or storage closed, from here on: store what is
       // recorded. The next segment starts when the app shows something again.
       this.segments.pause();
@@ -120,12 +125,18 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
       return;
     }
     if (event['type'] === 'window_stage_created') {
+      this.segments.resume();
       this.attach(context);
     } else if (event['type'] === 'window_stage_destroyed') {
       this.windows.get(context)?.stop();
       this.windows.delete(context);
       this.attempts.delete(context);
-      this.segments.flush();
+      if (this.windows.size === 0) {
+        // No window left: the next segment starts with the next window's own screen.
+        this.segments.pause();
+      } else {
+        this.segments.flush();
+      }
     }
   }
 
@@ -144,7 +155,13 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
       }
       const recorder: WindowRecorder = new WindowRecorder(ui, this.configuration.textAndInputPrivacy, this.segments);
       this.windows.set(context, recorder);
-      recorder.start();
+      try {
+        recorder.start();
+      } catch (e) {
+        // Release whatever observers it did register before failing.
+        recorder.stop();
+        throw e instanceof Error ? e : new Error('window not observed');
+      }
     }).catch((e: Error) => {
       if (this.attempts.get(context) === attempt) {
         this.windows.delete(context);
