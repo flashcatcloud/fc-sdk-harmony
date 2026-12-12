@@ -93,12 +93,12 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     }
     this.windows.forEach((recorder: WindowRecorder | null) => recorder?.stop());
     this.windows.clear();
-    this.segments.flush();
+    // The last segment was stored on sdk_stopping: storage is closed by now.
   }
 
   onReceive(event: Record<string, Object>): void {
-    if (event['type'] === 'app_background') {
-      // The process may be frozen or killed from here on: store what is recorded.
+    if (event['type'] === 'app_background' || event['type'] === 'sdk_stopping') {
+      // The process may be frozen or killed, or storage closed, from here on: store what is recorded.
       this.segments.flush();
       return;
     }

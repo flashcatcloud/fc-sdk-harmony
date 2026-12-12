@@ -68,6 +68,13 @@ export class SegmentRecorder implements ScreenSink {
       this.pending = true;
       return;
     }
+    if (screen.width !== this.screen.width || screen.height !== this.screen.height) {
+      // Rotated or resized: the size is only said at the start of a segment.
+      this.ship();
+      this.startSegment(screen, timestamp);
+      this.pending = true;
+      return;
+    }
     const mutations: WireframeMutations | undefined = diffWireframes(this.screen.wireframes, screen.wireframes);
     this.screen = screen;
     if (mutations === undefined) {

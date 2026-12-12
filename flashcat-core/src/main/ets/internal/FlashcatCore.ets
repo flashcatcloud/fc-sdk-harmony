@@ -533,6 +533,8 @@ export class FlashcatCore implements SdkCore {
     if (this.consent !== TrackingConsent.NOT_GRANTED) {
       this.bus.send(RUM_FEATURE_NAME, { 'type': 'keep_alive' } as Record<string, Object>);
     }
+    // Session Replay stores the segment it is recording while storage still takes writes.
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'sdk_stopping' } as Record<string, Object>);
     this.features.forEach((r: RegisteredFeature) => {
       // One feature failing to stop must not leave the others (and the rest of
       // this teardown) running, nor throw out of the host's stopInstance.

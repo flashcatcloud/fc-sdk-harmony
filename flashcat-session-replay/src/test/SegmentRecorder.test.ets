@@ -114,5 +114,22 @@ export default function segmentRecorderTests(): void {
       expect(h.uploaded.length).assertEqual(1);
       expect(h.uploaded[0].index_in_view).assertEqual(0);
     });
+
+    it('startsANewSegmentWhenTheScreenChangesSize', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.time = 1100;
+      h.recorder.onScreen(screenOf('#bb'));
+      h.time = 1200;
+      const rotated: Screen = { width: 780, height: 360, wireframes: screenOf('#bb').wireframes };
+      h.recorder.onScreen(rotated);
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(2);
+      expect(types(h.uploaded[0])).assertEqual('4,6,10,11/0');
+      const meta: Record<string, Object> = h.uploaded[1].records[0]['data'] as Record<string, Object>;
+      expect(meta['width']).assertEqual(780);
+      expect(h.uploaded[1].start).assertEqual(1200);
+      expect(h.uploaded[1].index_in_view).assertEqual(1);
+    });
   });
 }
