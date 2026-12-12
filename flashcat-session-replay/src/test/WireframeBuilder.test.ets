@@ -251,5 +251,24 @@ export default function wireframeBuilderTests(): void {
       // Other ids change nothing.
       expect(byId(screen, 25)?.text).assertEqual('Card');
     });
+
+    it('leavesOutWhatIsOutsideTheWindowAndHidesWithoutAFrame', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tree: string = JSON.stringify({
+        '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1', '$children': [{
+          '$type': 'Column', '$ID': 1, '$rect': '[0.00, 0.00],[400.00,2000.00]', '$attrs': {}, '$children': [
+            { '$type': 'Row', '$ID': 2, '$rect': '[0.00, 700.00],[400.00,900.00]', '$attrs': { 'backgroundColor': '#FF2563EB' } },
+            { '$type': 'Row', '$ID': 3, '$rect': '[0.00, 1200.00],[400.00,1300.00]', '$attrs': { 'backgroundColor': '#FF16A34A' } },
+            { '$type': 'Row', '$ID': 4, '$attrs': { 'id': SESSION_REPLAY_HIDDEN }, '$children': [
+              { '$type': 'Text', '$ID': 5, '$rect': '[0.00, 10.00],[400.00,50.00]', '$attrs': { 'content': 'secret' } }] }
+          ]
+        }]
+      });
+      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      // Half below the window: clipped; wholly below: gone.
+      expect(byId(screen, 8)?.clip?.bottom).assertEqual(100);
+      expect(byId(screen, 12)).assertUndefined();
+      // Hidden with no frame of its own: still nothing from inside it.
+      expect(JSON.stringify(screen.wireframes).includes('secret')).assertFalse();
+    });
   });
 }

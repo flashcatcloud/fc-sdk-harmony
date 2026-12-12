@@ -78,11 +78,20 @@ export default function segmentRecorderTests(): void {
       const h: Harness = new Harness();
       h.recorder.onScreen(screenOf('#aa'));
       h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2' };
+      // Nothing of the new view is shown before its own first capture: not the old page.
+      h.recorder.onTap(1, 1);
+      h.recorder.flush();
+      expect(h.uploaded.length).assertEqual(1);
+      h.time = 1500;
+      h.recorder.onScreen(screenOf('#cc'));
       h.recorder.onTap(1, 1);
       h.recorder.flush();
       expect(h.uploaded.length).assertEqual(2);
       expect(types(h.uploaded[1])).assertEqual('4,6,10,11/9,11/9');
       expect(h.uploaded[1].view['id']).assertEqual('v2');
+      expect(h.uploaded[1].start).assertEqual(1500);
+      const snapshot: Wireframe[] = (h.uploaded[1].records[2]['data'] as Record<string, Object>)['wireframes'] as Wireframe[];
+      expect(snapshot[0].shapeStyle?.backgroundColor).assertEqual('#cc');
     });
 
     it('recordsNothingWithoutARumView', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {

@@ -52,6 +52,11 @@ export class WindowRecorder {
     this.onDraw();
   }
 
+  /** Reads the screen again soon, drawn or not (a view that changed without a redraw). */
+  refresh(): void {
+    this.onDraw();
+  }
+
   stop(): void {
     this.observer.off('willDraw', this.onDraw);
     this.observer.off('didLayout', this.onDraw);

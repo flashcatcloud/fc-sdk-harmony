@@ -109,9 +109,9 @@ function clipOf(frame: number[], bounds: Bounds | undefined): WireframeClip | un
   if (clip.top + clip.bottom >= frame[3] || clip.left + clip.right >= frame[2]) {
     return null;
   }
-  // Kept even when nothing is hidden: an update only carries the fields it sets,
-  // so a row scrolled back into full view has to say its clip is gone.
-  return clip;
+  // Nothing hidden: no clip. A row scrolled back into full view loses the field,
+  // which the diff sends as a remove and add.
+  return clip.top + clip.bottom + clip.left + clip.right === 0 ? undefined : clip;
 }
 
 const TEXT_TYPES = new Set<string>(['Text', 'Span', 'Button', 'TextInput', 'TextArea', 'Search']);
@@ -389,9 +389,9 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
       childBounds = bounds === undefined ? own : [Math.max(own[0], bounds[0]), Math.max(own[1], bounds[1]),
         Math.min(own[2], bounds[2]), Math.min(own[3], bounds[3])];
     }
-    if (frame && `${attrs['id'] ?? ''}`.startsWith(SESSION_REPLAY_HIDDEN)) {
-      // Hidden by the app: a box where it is, nothing from inside it.
-      if (frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
+    if (`${attrs['id'] ?? ''}`.startsWith(SESSION_REPLAY_HIDDEN)) {
+      // Hidden by the app: a box where it is (when it says where), never anything from inside it.
+      if (frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
         out.push({ id: node.$ID * IDS_PER_NODE, type: 'placeholder', x: frame[0], y: frame[1], width: frame[2],
           height: frame[3], label: 'Hidden', clip });
       }
@@ -456,12 +456,17 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
       visit(child, childBounds);
     }
   };
+  const width: number = Math.round(parseFloat(root.width ?? '0') / density);
+  const height: number = Math.round(parseFloat(root.height ?? '0') / density);
+  // The window clips everything: what lies wholly outside it (the other pages
+  // of a swiper, content below an unscrolled column) is not on screen.
+  const windowBounds: Bounds | undefined = width > 0 && height > 0 ? [0, 0, width, height] : undefined;
   for (const child of root.$children ?? []) {
-    visit(child, undefined);
+    visit(child, windowBounds);
   }
   return {
-    width: Math.round(parseFloat(root.width ?? '0') / density),
-    height: Math.round(parseFloat(root.height ?? '0') / density),
+    width,
+    height,
     wireframes: out
   };
 }

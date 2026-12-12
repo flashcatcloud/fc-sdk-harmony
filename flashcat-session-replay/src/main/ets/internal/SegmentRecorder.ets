@@ -115,28 +115,21 @@ export class SegmentRecorder implements ScreenSink {
    * next one from the screen as it is now.
    */
   flush(): void {
-    // A view that changed without a redraw still gets its own segment, from the screen as it is.
     this.followView();
     this.ship();
   }
 
   /**
-   * Follows RUM to its current view: closes the segment of a view that ended,
-   * and starts the new view's first segment from the screen already on display.
-   * False when RUM records nothing right now.
+   * Follows RUM to its current view: closes the segment of a view that ended.
+   * The new view's first segment starts with its own first capture, not with
+   * what the previous page showed. False when RUM records nothing right now.
    */
   private followView(): boolean {
     const view: RumView | null = this.currentView();
     if (this.view !== null && (view === null || view.viewId !== this.view.viewId ||
       view.sessionId !== this.view.sessionId)) {
       this.ship();
-      const screen: Screen | null = this.screen;
       this.reset();
-      if (view !== null && screen !== null) {
-        this.view = view;
-        this.startSegment(screen, this.now());
-        this.pending = true;
-      }
     }
     if (view === null) {
       return false;

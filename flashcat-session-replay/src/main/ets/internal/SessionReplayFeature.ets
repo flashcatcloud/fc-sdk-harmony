@@ -78,6 +78,8 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.flushTimer = setInterval(() => {
       try {
         this.segments.flush();
+        // A view that changed without a redraw gets its first screen from this.
+        this.windows.forEach((recorder: WindowRecorder | null) => recorder?.refresh());
       } catch (e) {
         FlashcatLog.e(`replay: flush failed: ${e instanceof Error ? e.message : 'error'}`);
       }
