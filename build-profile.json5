@@ -84,6 +84,18 @@
       ]
     },
     {
+      name: "flashcat_session_replay",
+      srcPath: "./flashcat-session-replay",
+      targets: [
+        {
+          name: "default",
+          applyToProducts: [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
       name: "entry",
       srcPath: "./entry",
       targets: [

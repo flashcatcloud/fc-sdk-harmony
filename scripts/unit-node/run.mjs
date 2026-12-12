@@ -53,7 +53,8 @@ if (ts === null) {
   process.exit(2);
 }
 
-const MODULES = ['flashcat-core', 'flashcat-rum', 'flashcat-crash', 'flashcat-trace', 'flashcat-axios'];
+const MODULES = ['flashcat-core', 'flashcat-rum', 'flashcat-crash', 'flashcat-trace', 'flashcat-axios',
+  'flashcat-session-replay'];
 
 // ---- transpile ----
 fs.rmSync(outRoot, { recursive: true, force: true });

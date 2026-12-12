@@ -9,13 +9,14 @@ import { Configuration } from '../config/Configuration';
 import { intakeEndpoint } from '../FlashcatSite';
 import { TrackingConsent } from '../privacy/TrackingConsent';
 import { SdkCore, IntakeTarget } from '../api/SdkCore';
-import { Feature, FeatureScope, FeatureEventReceiver, EventWriter, RUM_FEATURE_NAME } from '../api/feature/Feature';
+import { Feature, FeatureScope, FeatureEventReceiver, EventWriter, RUM_FEATURE_NAME,
+  SESSION_REPLAY_FEATURE_NAME } from '../api/feature/Feature';
 import { FlashcatContext, UserInfo } from '../api/context/FlashcatContext';
 import { ContextProvider } from './context/ContextProvider';
 import { MessageBus } from './bus/MessageBus';
 import { FilePersistenceStrategy } from './persistence/FilePersistenceStrategy';
 import { CrashPendingStore, CRASH_STORAGE_TARGET } from './persistence/CrashPendingStore';
-import { DataUploader } from './upload/DataUploader';
+import { BatchUploader, DataUploader, FeatureBatchUploader } from './upload/DataUploader';
 import { UploadScheduler } from './upload/UploadScheduler';
 import { DeferredUploadWorkRegistrar, DeferredUploadWorkOptions } from './upload/DeferredUploadWorkRegistrar';
 import { FlashcatLog } from './FlashcatLog';
@@ -144,6 +145,7 @@ export class FlashcatCore implements SdkCore {
           // RUM decides whether this is worth a request (see the console's
           // refresh_on_foreground) — the core just says when.
           this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_foreground' } as Record<string, Object>);
+          this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_foreground' } as Record<string, Object>);
         },
         onApplicationBackground: () => {
           this.appStateObserved = true;
@@ -154,6 +156,8 @@ export class FlashcatCore implements SdkCore {
           // here the process may be frozen at any moment: whatever RUM is timing now
           // may not be completed until the app is brought back.
           this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
+          // Session Replay writes the segment it is recording, so the flush seals it.
+          this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
           this.flushAll();
         }
       };
@@ -231,6 +235,7 @@ export class FlashcatCore implements SdkCore {
               this.appStateKnown = true;
               // Launched in the background: it can be frozen like a backgrounded app.
               this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
+              this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
             }
             return;
           }
@@ -267,11 +272,10 @@ export class FlashcatCore implements SdkCore {
     } else if (this.consent === TrackingConsent.NOT_GRANTED) {
       persistence.wipeAll(); // sticky revocation: leftover batches are refused data
     }
-    const uploader: DataUploader = new DataUploader(
-      this.configuration,
-      FlashcatCore.trackPathFor(feature.name),
-      () => this.contextProvider.snapshot()
-    );
+    const uploader: BatchUploader = feature.sendBatch !== undefined
+      ? new FeatureBatchUploader(feature.sendBatch)
+      : new DataUploader(this.configuration, FlashcatCore.trackPathFor(feature.name),
+        () => this.contextProvider.snapshot());
     const scheduler: UploadScheduler =
       new UploadScheduler(persistence, uploader, this.configuration.uploadFrequency,
         this.configuration.batchProcessingLevel);
@@ -289,6 +293,10 @@ export class FlashcatCore implements SdkCore {
       // remaining registered, exactly as before this guard — only the throw
       // into the host's enable call is gone.
       FlashcatLog.usage(`registerFeature: ${feature.name} failed to initialize: ${error instanceof Error ? error.message : 'error'}`);
+    }
+    if (feature.name === SESSION_REPLAY_FEATURE_NAME && this.appStateKnown && !this.appForeground) {
+      // Enabled while the app is in the background: it records nothing until the app comes back.
+      this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
     }
     if (this.consent === TrackingConsent.GRANTED) {
       scheduler.start();
@@ -332,13 +340,13 @@ export class FlashcatCore implements SdkCore {
     return Array.from(this.windowContexts);
   }
 
-  /** The window stage of the ability whose context this is is up: RUM hooks its window. Once per stage. */
+  /** The window stage of the ability whose context this is is up: RUM and Session Replay hook its window. Once per stage. */
   private windowStageUp(context: Object | undefined): void {
     if (context === undefined || this.windowContexts.has(context)) {
       return;
     }
     this.windowContexts.add(context);
-    this.bus.send(RUM_FEATURE_NAME, { 'type': 'window_stage_created', 'context': context } as Record<string, Object>);
+    this.notifyWindowStage('window_stage_created', context);
   }
 
   /**
@@ -375,13 +383,19 @@ export class FlashcatCore implements SdkCore {
     }
   }
 
-  /** `ability`'s window stage is gone: RUM lets go of its window. Once per stage. */
+  /** `ability`'s window stage is gone: RUM and Session Replay let go of its window. Once per stage. */
   private windowStageGone(ability: UIAbility): void {
     const context: Object | undefined = ability.context as Object | undefined;
     if (context === undefined || !this.windowContexts.delete(context)) {
       return;
     }
-    this.bus.send(RUM_FEATURE_NAME, { 'type': 'window_stage_destroyed', 'context': context } as Record<string, Object>);
+    this.notifyWindowStage('window_stage_destroyed', context);
+  }
+
+  private notifyWindowStage(type: string, context: Object): void {
+    for (const feature of [RUM_FEATURE_NAME, SESSION_REPLAY_FEATURE_NAME]) {
+      this.bus.send(feature, { 'type': type, 'context': context } as Record<string, Object>);
+    }
   }
 
   isAppStateKnown(): boolean {
@@ -449,6 +463,7 @@ export class FlashcatCore implements SdkCore {
       // RUM may still hold events in memory that have not reached a batch;
       // those are the refused user's data as much as the batches are.
       this.bus.send(RUM_FEATURE_NAME, { 'type': 'consent_revoked' } as Record<string, Object>);
+      this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'consent_revoked' } as Record<string, Object>);
       this.deferredUploadRegistrar.deregister(this.deferredWorkOptions());
     } else {
       // → PENDING: stop uploading; new events buffer separately until a decision.
@@ -477,6 +492,7 @@ export class FlashcatCore implements SdkCore {
     this.bus.send(CRASH_STORAGE_TARGET, { 'type': 'crash_storage_wipe' } as Record<string, Object>);
     this.contextProvider.forgetPersistedIdentity();
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'data_cleared' } as Record<string, Object>);
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'data_cleared' } as Record<string, Object>);
   }
 
   getIntakeTarget(): IntakeTarget {
@@ -525,6 +541,8 @@ export class FlashcatCore implements SdkCore {
     if (this.consent !== TrackingConsent.NOT_GRANTED) {
       this.bus.send(RUM_FEATURE_NAME, { 'type': 'keep_alive' } as Record<string, Object>);
     }
+    // Session Replay stores the segment it is recording while storage still takes writes.
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'sdk_stopping' } as Record<string, Object>);
     this.features.forEach((r: RegisteredFeature) => {
       // One feature failing to stop must not leave the others (and the rest of
       // this teardown) running, nor throw out of the host's stopInstance.
@@ -587,6 +605,8 @@ export class FlashcatCore implements SdkCore {
     // Sent under PENDING consent too: those writes land in the pending buffer
     // and migrate on GRANTED — they must carry the final time_spent as well.
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'keep_alive' } as Record<string, Object>);
+    // Session Replay stores the segment it is recording (the last seconds before a crash, too).
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'flush' } as Record<string, Object>);
     if (this.consent !== TrackingConsent.GRANTED) {
       return;
     }
@@ -614,6 +634,8 @@ export class FlashcatCore implements SdkCore {
       return;
     }
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'keep_alive' } as Record<string, Object>);
+    // Session Replay stores the segment it is recording (the last seconds before a crash, too).
+    this.bus.send(SESSION_REPLAY_FEATURE_NAME, { 'type': 'flush' } as Record<string, Object>);
     if (this.consent !== TrackingConsent.GRANTED) {
       return;
     }
@@ -646,6 +668,11 @@ export class FlashcatCore implements SdkCore {
       for (const name of names) {
         if (name === 'crash-pending') {
           continue; // not an upload dir (incident sidecars)
+        }
+        if (name === SESSION_REPLAY_FEATURE_NAME) {
+          // Its batches need the feature's own request, which this process does
+          // not load: they wait for the app's next launch.
+          continue;
         }
         let isDir: boolean = false;
         try {
