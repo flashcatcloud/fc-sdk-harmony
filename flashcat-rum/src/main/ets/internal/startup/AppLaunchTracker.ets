@@ -40,13 +40,14 @@ export interface AppLaunchSink {
  * Hooks the frames drawn for one context and returns how to unhook them, or
  * null when nothing could be hooked. `firstDrawFrame` is the system's answer
  * to "is this the window's first frame" where it gives one, null where the
- * frame source cannot tell. `onDraw`, where the factory calls it, is a second
- * source next to `onFrame`: a draw that `onFrame` may not report (a window
- * re-created in a cached process reports no frame metrics). It ends a warm
- * launch only.
+ * frame source cannot tell. `onDraw`, where the factory calls it, reports a draw
+ * of a window that reports no frames to `onFrame` (a window re-created in a
+ * cached process reports no frame metrics), with when it happened on the
+ * elapsed clock. It ends a warm launch only.
  */
 export type FrameHookFactory =
-  (context: Object, onFrame: (firstDrawFrame: boolean | null) => void, onDraw: () => void) => (() => void) | null;
+  (context: Object, onFrame: (firstDrawFrame: boolean | null) => void,
+    onDraw: (atElapsedMs: number) => void) => (() => void) | null;
 
 class Launch {
   readonly type: StartupType;
@@ -419,12 +420,12 @@ export class AppLaunchTracker {
   }
 
   /** Called from the system's draw callback: nothing may escape into it. */
-  private onDrawContained(watched: Watched, hook: Hook): void {
+  private onDrawContained(watched: Watched, hook: Hook, atElapsedMs: number): void {
     try {
       if (watched.hook !== hook) {
         return;
       }
-      this.onDraw(watched);
+      this.onDraw(watched, atElapsedMs);
       this.reconcileHooks();
     } catch (e) {
       FlashcatLog.e(`rum.launch: draw handling failed: ${e instanceof Error ? e.message : 'error'}`);
@@ -432,13 +433,13 @@ export class AppLaunchTracker {
   }
 
   /**
-   * A draw the frame source may not report as a frame: it ends a warm launch whose
-   * window was handed over after the launch began (a window re-created in a cached
-   * process reports no frame metrics at all). Nothing else: a cold launch keeps the
-   * frame source's answer whether the frame was the window's first, and a hot start
-   * and a page's load keep ending at the frames they always did.
+   * A draw of a window that reports no frames: it ends a warm launch whose window
+   * was handed over after the launch began (a window re-created in a cached process
+   * reports no frame metrics at all), at the time of the draw. Nothing else: a cold
+   * launch keeps the frame source's answer whether the frame was the window's first,
+   * and a hot start and a page's load keep ending at the frames they always did.
    */
-  private onDraw(watched: Watched): void {
+  private onDraw(watched: Watched, atElapsedMs: number): void {
     const launch: Launch | null = this.launch;
     if (this.stopped || launch === null || launch.displayed || launch.type !== StartupType.WARM ||
       watched.seq !== launch.seq) {
@@ -449,15 +450,18 @@ export class AppLaunchTracker {
       FlashcatLog.d(`${NOT_OBSERVED}: a view started before frames were hooked`);
       return;
     }
-    const durationMs: number | null = this.durationOf(launch);
+    const durationMs: number | null = this.durationOf(launch, atElapsedMs);
     if (durationMs !== null) {
       this.display(launch, durationMs, this.nowMs());
     }
   }
 
-  /** How long `launch` has run, or null (and the launch dropped) when that is no time to initial display. */
-  private durationOf(launch: Launch): number | null {
-    const durationMs: number = this.elapsedMs() - launch.startElapsedMs;
+  /**
+   * How long `launch` ran until `atElapsedMs`, or null (and the launch dropped) when
+   * that is no time to initial display.
+   */
+  private durationOf(launch: Launch, atElapsedMs: number = this.elapsedMs()): number | null {
+    const durationMs: number = atElapsedMs - launch.startElapsedMs;
     if (!AppLaunchTracker.isDuration(durationMs)) {
       this.launch = null;
       FlashcatLog.d(`${NOT_OBSERVED}: the elapsed clock ran backwards`);
@@ -525,7 +529,7 @@ export class AppLaunchTracker {
         const hook: Hook = new Hook();
         const unhook: (() => void) | null = this.hookFrames(context,
           (firstDrawFrame: boolean | null): void => this.onFrameContained(watched, hook, firstDrawFrame),
-          (): void => this.onDrawContained(watched, hook));
+          (atElapsedMs: number): void => this.onDrawContained(watched, hook, atElapsedMs));
         if (unhook === null) {
           watched.unsupported = true;
         } else {

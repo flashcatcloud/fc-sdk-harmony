@@ -48,16 +48,35 @@ export function systemElapsedMs(): number {
  * window reports no frame metrics); on API 12–21 every `willDraw` counts as a
  * frame, scrolling or not, and none is named.
  */
+// How long a draw waits for the frame metrics of the same window before it counts as
+// a draw of a window that reports none (they come in the same frame when it does).
+const DRAW_WITHOUT_METRICS_MS: number = 100;
+
 export function systemFrameHooks(apiVersion: number): FrameHookFactory {
   const path: FramePath = framePathFor(apiVersion);
   return (context: Object, onFrame: (firstDrawFrame: boolean | null) => void,
-    onDraw: () => void): (() => void) | null => {
+    onDraw: (atElapsedMs: number) => void): (() => void) | null => {
     try {
       switch (path) {
         case FramePath.FRAME_METRICS: {
+          // A window re-created in a cached process (a warm launch) reports no frame
+          // metrics; its draws are still announced to the UI observer. A draw is passed
+          // on, with the time it happened, only for a window that has reported no frame
+          // metrics, not even for that draw: a window that reports them keeps its frames'
+          // answer whether a frame was its first.
+          let metricsSeen: boolean = false;
+          let drawTimer: number = -1;
+          const cancelDraw = (): void => {
+            if (drawTimer !== -1) {
+              clearTimeout(drawTimer);
+              drawTimer = -1;
+            }
+          };
           const offFrames: () => void = hook<(m: window.FrameMetrics) => void>(
             windowOf(context).then((win: window.Window) => new WindowFrameMetrics(win)),
             (m: window.FrameMetrics): void => {
+              metricsSeen = true;
+              cancelDraw();
               let first: boolean;
               try {
                 first = m.firstDrawFrame === true;
@@ -66,14 +85,27 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
               }
               onFrame(first);
             });
-          // A window re-created in a cached process (a warm launch) reports no frame
-          // metrics; its draws are still announced to the UI observer.
           const offDraws: () => void = hook<() => void>(
             uiContextOf(context).then((ui: UIContext) => new ObserverDraw(ui.getUIObserver())),
-            (): void => onDraw());
+            (): void => {
+              if (metricsSeen || drawTimer !== -1) {
+                return;
+              }
+              const atElapsedMs: number = systemElapsedMs();
+              drawTimer = setTimeout((): void => {
+                drawTimer = -1;
+                if (!metricsSeen) {
+                  onDraw(atElapsedMs);
+                }
+              }, DRAW_WITHOUT_METRICS_MS);
+            });
           return (): void => {
-            offFrames();
-            offDraws();
+            cancelDraw();
+            try {
+              offFrames();
+            } finally {
+              offDraws();
+            }
           };
         }
         case FramePath.SCROLL_DRAW:

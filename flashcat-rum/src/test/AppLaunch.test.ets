@@ -137,7 +137,7 @@ class Bench {
   readonly loaded: string[] = [];
   private readonly frames: Map<Object, (firstDrawFrame: boolean | null) => void> =
     new Map<Object, (firstDrawFrame: boolean | null) => void>();
-  private readonly draws: Map<Object, () => void> = new Map<Object, () => void>();
+  private readonly draws: Map<Object, (atElapsedMs: number) => void> = new Map<Object, (atElapsedMs: number) => void>();
   readonly tracker: AppLaunchTracker;
 
   constructor() {
@@ -157,7 +157,7 @@ class Bench {
       }
     };
     const hooks: FrameHookFactory =
-      (context: Object, onFrame: (firstDrawFrame: boolean | null) => void, onDraw: () => void):
+      (context: Object, onFrame: (firstDrawFrame: boolean | null) => void, onDraw: (atElapsedMs: number) => void):
         (() => void) | null => {
         this.hooksMade += 1;
         if (!this.hookable) {
@@ -203,9 +203,9 @@ class Bench {
   /** A draw the frame source does not report as a frame, `afterMs` from now, on the window of `context` only. */
   drawOn(context: string, afterMs: number): void {
     this.nowMs += afterMs;
-    const onDraw: (() => void) | undefined = this.draws.get(context);
+    const onDraw: ((atElapsedMs: number) => void) | undefined = this.draws.get(context);
     if (onDraw !== undefined) {
-      onDraw();
+      onDraw(this.nowMs);
     }
   }
 
@@ -237,6 +237,11 @@ function callbacksOf(recorder: Record<string, Object>, type: string): Array<Obje
 
 function settle(): Promise<void> {
   return new Promise<void>((resolve: () => void) => setTimeout(resolve, 0));
+}
+
+/** Past the time a draw waits for its frame's metrics. */
+function pastDrawWait(): Promise<void> {
+  return new Promise<void>((resolve: () => void) => setTimeout(resolve, 150));
 }
 
 function raw(core: SdkCore, configuration: RumConfiguration, scope: CapturingScope): DefaultRumMonitor {
@@ -794,7 +799,7 @@ export default function appLaunchTests(): void {
     });
 
     it('noFrameHookBelowApi12', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      expect(systemFrameHooks(11)({} as common.UIAbilityContext, (_f: boolean | null): void => {}, (): void => {})).assertNull();
+      expect(systemFrameHooks(11)({} as common.UIAbilityContext, (_f: boolean | null): void => {}, (_at: number): void => {})).assertNull();
     });
 
     it('api22HooksMeasuredFramesOfTheWindowAlways', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
@@ -803,7 +808,7 @@ export default function appLaunchTests(): void {
       const unhook: (() => void) | null = systemFrameHooks(22)(new UIContext(),
         (firstDrawFrame: boolean | null): void => {
           seen.push(firstDrawFrame);
-        }, (): void => {});
+        }, (_at: number): void => {});
       await settle();
       // No view, no foreground, any frequency: a launch's first frame comes first.
       const callbacks: Array<(m: Record<string, Object>) => void> =
@@ -816,27 +821,71 @@ export default function appLaunchTests(): void {
       expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
     });
 
-    it('api22AlsoHooksTheDrawsOfTheWindowForAWarmLaunch', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+    it('api22PassesOnTheDrawsOfAWindowThatReportsNoFrameMetrics', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       (fakes()['resetFakes'] as () => void)();
       const frames: Array<boolean | null> = [];
-      let draws: number = 0;
+      const draws: number[] = [];
       const unhook: (() => void) | null = systemFrameHooks(22)(new UIContext(),
         (firstDrawFrame: boolean | null): void => {
           frames.push(firstDrawFrame);
-        }, (): void => {
-          draws += 1;
+        }, (atElapsedMs: number): void => {
+          draws.push(atElapsedMs);
         });
       await settle();
       const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
       const willDraw: Array<() => void> = callbacksOf(observer, 'willDraw') as Array<() => void>;
       expect(willDraw.length).assertEqual(1);
       willDraw[0]();
-      // A draw is not reported as a frame.
-      expect(draws).assertEqual(1);
-      expect(frames.length).assertEqual(0);
+      willDraw[0](); // a second draw while the first waits for metrics: still one
+      expect(draws.length).assertEqual(0); // not before the metrics had their chance
+      await pastDrawWait();
+      expect(draws.length).assertEqual(1);
+      expect(Number.isFinite(draws[0])).assertTrue();
+      expect(frames.length).assertEqual(0); // a draw is not reported as a frame
       (unhook as () => void)();
       expect(callbacksOf(observer, 'willDraw').length).assertEqual(0);
       expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
+    });
+
+    it('api22PassesOnNoDrawOfAWindowThatReportsFrameMetrics', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      (fakes()['resetFakes'] as () => void)();
+      const frames: Array<boolean | null> = [];
+      let draws: number = 0;
+      systemFrameHooks(22)(new UIContext(), (firstDrawFrame: boolean | null): void => {
+        frames.push(firstDrawFrame);
+      }, (_at: number): void => {
+        draws += 1;
+      });
+      await settle();
+      const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
+      const willDraw: () => void = (callbacksOf(observer, 'willDraw') as Array<() => void>)[0];
+      const metrics: (m: Record<string, Object>) => void =
+        callbacksOf(fakeWindow(), 'frameMetricsMeasured')[0] as (m: Record<string, Object>) => void;
+      // The draw comes first, its frame's metrics right after: the frame decides.
+      willDraw();
+      metrics({ 'firstDrawFrame': true });
+      await pastDrawWait();
+      willDraw(); // and every later draw of that window
+      await pastDrawWait();
+      expect(draws).assertEqual(0);
+      expect(frames.join(',')).assertEqual('true');
+      (fakes()['resetFakes'] as () => void)();
+    });
+
+    it('unhookingCancelsADrawWaitingForMetrics', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      (fakes()['resetFakes'] as () => void)();
+      let draws: number = 0;
+      const unhook: (() => void) | null = systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {},
+        (_at: number): void => {
+          draws += 1;
+        });
+      await settle();
+      const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
+      (callbacksOf(observer, 'willDraw') as Array<() => void>)[0]();
+      (unhook as () => void)();
+      await pastDrawWait();
+      expect(draws).assertEqual(0);
+      (fakes()['resetFakes'] as () => void)();
     });
 
     it('aMalformedFrameReportStaysOutOfTheSystemCallback', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
@@ -844,7 +893,7 @@ export default function appLaunchTests(): void {
       const seen: Array<boolean | null> = [];
       systemFrameHooks(22)(new UIContext(), (firstDrawFrame: boolean | null): void => {
         seen.push(firstDrawFrame);
-      }, (): void => {});
+      }, (_at: number): void => {});
       await settle();
       const callback: (m: Record<string, Object>) => void =
         callbacksOf(fakeWindow(), 'frameMetricsMeasured')[0] as (m: Record<string, Object>) => void;
@@ -868,7 +917,7 @@ export default function appLaunchTests(): void {
       const unhook: (() => void) | null = systemFrameHooks(18)({} as common.UIAbilityContext,
         (firstDrawFrame: boolean | null): void => {
           seen.push(firstDrawFrame);
-        }, (): void => {});
+        }, (_at: number): void => {});
       await settle();
       const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
       const callbacks: Array<() => void> = callbacksOf(observer, 'willDraw') as Array<() => void>;
@@ -885,7 +934,7 @@ export default function appLaunchTests(): void {
       (fakes()['resetFakes'] as () => void)();
       fakeWindow()['failWith'] = 801;
       const unhook: (() => void) | null =
-        systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {}, (): void => {});
+        systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {}, (_at: number): void => {});
       await settle();
       (unhook as () => void)(); // nothing hooked: unhooking subscribes nothing off
       expect((fakeWindow()['calls'] as string[]).join(',')).assertEqual('');
@@ -895,7 +944,7 @@ export default function appLaunchTests(): void {
         throw new Error('1300002');
       };
       try {
-        expect(systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {}, (): void => {})).assertNull();
+        expect(systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {}, (_at: number): void => {})).assertNull();
       } finally {
         fakes()['findWindow'] = findWindow;
         (fakes()['resetFakes'] as () => void)();
@@ -905,7 +954,7 @@ export default function appLaunchTests(): void {
     it('anUnhookBeforeTheWindowIsFoundSubscribesNothing', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       (fakes()['resetFakes'] as () => void)();
       const unhook: (() => void) | null =
-        systemFrameHooks(22)({} as common.UIAbilityContext, (_f: boolean | null): void => {}, (): void => {});
+        systemFrameHooks(22)({} as common.UIAbilityContext, (_f: boolean | null): void => {}, (_at: number): void => {});
       (unhook as () => void)();
       await settle();
       expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
