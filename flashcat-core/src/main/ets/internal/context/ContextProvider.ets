@@ -387,6 +387,9 @@ export class ContextProvider {
     } catch (_err) {
       // Keep defaults; app info is best-effort.
     }
+    if (this.configuration.version !== undefined) {
+      this.appVersion = this.configuration.version;
+    }
   }
 
   /**
