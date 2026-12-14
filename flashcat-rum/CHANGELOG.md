@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- A warm launch (the process kept, the ability re-created) reports its time to
+  initial display on API 22 and above: a re-created window reports no frame
+  metrics, so the launch now ends at that window's first draw. A window that
+  reports frame metrics is timed by them, as before.
+- Removed `SdkCore.addUserProperties` from the core; see `@flashcatcloud/core` 0.9.1.
+
 ## 0.9.0
 
 - Less main-thread work per RUM call: the parts of an event that only change

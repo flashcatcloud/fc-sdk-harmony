@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- No changes; released together with `@flashcatcloud/core`, `rum`, `trace` and `axios` 0.9.1.
+
 ## 0.9.0
 
 - The thread budget of a crash counts UTF-8 bytes with the runtime's native
