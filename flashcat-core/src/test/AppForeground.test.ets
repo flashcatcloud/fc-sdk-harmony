@@ -104,6 +104,24 @@ function settle(): Promise<void> {
   return new Promise<void>((resolve: () => void) => setTimeout(resolve, 5));
 }
 
+/** Past the grace an app gets to bring one of its abilities back to the foreground. */
+function pastAbilityGrace(): Promise<void> {
+  return new Promise<void>((resolve: () => void) => setTimeout(resolve, 600));
+}
+
+function count(received: string[], type: string): number {
+  return received.filter((t: string) => t === type).length;
+}
+
+/** A core known to be in the foreground (the startup probe said so), its ability `main` in front. */
+async function inForeground(app: FakeApp, received: string[], main: UIAbility): Promise<FlashcatCore> {
+  const core: FlashcatCore = build(app, received);
+  await settle();
+  (app.abilities as AbilityLifecycleCallback).onAbilityForeground(main);
+  received.length = 0;
+  return core;
+}
+
 export default function appForegroundTests(): void {
   describe('AppForeground', (): void => {
     it('anSdkInitializedInTheForegroundKnowsIt', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
@@ -279,6 +297,303 @@ export default function appForegroundTests(): void {
       expect(core.liveWindowContexts().length).assertEqual(0);
       resetWindowShim();
     });
+
+    it('abilitiesLeavingTheForegroundPutTheAppInTheBackgroundWhenTheSystemDoesNotSaySo',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+
+        abilities.onAbilityBackground(main);
+        // Not at once: another ability of the app may be coming up.
+        expect(core.isAppInForeground()).assertTrue();
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertFalse();
+        expect(received.join(',')).assertEqual('app_background,keep_alive');
+
+        received.length = 0;
+        abilities.onAbilityForeground(main);
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.join(',')).assertEqual('app_foreground');
+        core.stop();
+      });
+
+    it('anAppMovingBetweenItsAbilitiesStaysInTheForeground',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+
+        abilities.onAbilityBackground(main);
+        abilities.onAbilityForeground({} as UIAbility);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.length).assertEqual(0);
+        core.stop();
+      });
+
+    it('anAbilityLeavingWhileAnotherStaysInFrontIsNoBackground',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+        const second: UIAbility = {} as UIAbility;
+        abilities.onAbilityForeground(second);
+
+        abilities.onAbilityDestroy(second);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.indexOf('app_background')).assertEqual(-1);
+        core.stop();
+      });
+
+    it('anSdkStartedAfterItsAbilityCameUpFollowsItFromItsNextForeground',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Initialized after the app's ability came up (behind a consent dialog, say).
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = build(app, received);
+        await settle();
+        received.length = 0;
+        const main: UIAbility = {} as UIAbility;
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+
+        // Never seen in front, so not known to be the only one: its background says nothing.
+        abilities.onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.length).assertEqual(0);
+
+        // Seen from its next foreground on.
+        abilities.onAbilityForeground(main);
+        abilities.onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertFalse();
+        expect(received.join(',')).assertEqual('app_background,keep_alive');
+        core.stop();
+      });
+
+    it('twoAbilitiesInFrontBeforeTheSdkStartedOneLeavingIsNoBackground',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = build(app, received);
+        await settle();
+
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground({} as UIAbility);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.indexOf('app_background')).assertEqual(-1);
+        core.stop();
+      });
+
+    it('anAbilityNeverSeenInFrontLeavingIsNoBackgroundWhileASeenOneIsInFront',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = await inForeground(app, received, {} as UIAbility);
+
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground({} as UIAbility);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.indexOf('app_background')).assertEqual(-1);
+        core.stop();
+      });
+
+    it('aLateStateCallbackDoesNotFlushTheBackgroundAgain',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground(main);
+        await pastAbilityGrace();
+        (app.callback as ApplicationStateChangeCallback).onApplicationBackground();
+        expect(received.join(',')).assertEqual('app_background,keep_alive');
+        core.stop();
+      });
+
+    it('aLaunchTheSystemDoesNotReportIsTakenFromAnAbilityStayingInFront',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Still being created when asked, and no state callback comes.
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_CREATE);
+        const core: FlashcatCore = build(app, received);
+        await settle();
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+        const main: UIAbility = {} as UIAbility;
+
+        abilities.onAbilityForeground(main);
+        expect(core.isAppStateKnown()).assertFalse();
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        // A launch, not a return from the background.
+        expect(count(received, 'app_foreground_detected')).assertEqual(1);
+        expect(received.indexOf('app_foreground')).assertEqual(-1);
+
+        abilities.onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertFalse();
+        expect(count(received, 'app_background')).assertEqual(1);
+        core.stop();
+      });
+
+    it('aLaunchTheSystemReportsIsNotTakenFromTheAbilities',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_CREATE);
+        const core: FlashcatCore = build(app, received);
+        await settle();
+
+        (app.abilities as AbilityLifecycleCallback).onAbilityForeground({} as UIAbility);
+        (app.callback as ApplicationStateChangeCallback).onApplicationForeground();
+        await pastAbilityGrace();
+        expect(count(received, 'app_foreground')).assertEqual(1);
+        expect(received.indexOf('app_foreground_detected')).assertEqual(-1);
+        core.stop();
+      });
+
+    it('theStartupProbeDoesNotOverrideAnAbilitySeenSinceItWasAsked',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Asked in the foreground; the user left before the answer landed.
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = build(app, received);
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+        const main: UIAbility = {} as UIAbility;
+        abilities.onAbilityForeground(main);
+        abilities.onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertFalse();
+        expect(received.indexOf('app_foreground_detected')).assertEqual(-1);
+        core.stop();
+
+        // Asked in the background; an ability came to the front before the answer.
+        const received2: string[] = [];
+        const app2: FakeApp = new FakeApp(appManager.ProcessState.STATE_BACKGROUND);
+        const core2: FlashcatCore = build(app2, received2);
+        (app2.abilities as AbilityLifecycleCallback).onAbilityForeground({} as UIAbility);
+        await pastAbilityGrace();
+        expect(core2.isAppInForeground()).assertTrue();
+        expect(received2.indexOf('app_background')).assertEqual(-1);
+        core2.stop();
+      });
+
+    it('theStartupProbeDoesNotOverrideAnAbilityInFrontBeforeTheSdkLeaving',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Initialized with the ability already in front; it left before the probe answered.
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = build(app, received);
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground({} as UIAbility);
+        await settle();
+        expect(core.isAppInForeground()).assertFalse();
+        expect(received.indexOf('app_foreground_detected')).assertEqual(-1);
+        core.stop();
+      });
+
+    it('fromApi14OnTheAbilitiesDoNotDecideTheAppState',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        apiVersion(14);
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.indexOf('app_background')).assertEqual(-1);
+        // The system's own report still decides.
+        (app.callback as ApplicationStateChangeCallback).onApplicationBackground();
+        expect(core.isAppInForeground()).assertFalse();
+        core.stop();
+        apiVersion(12);
+      });
+
+    it('fromApi14OnEveryStateReportIsAnnounced',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        apiVersion(14);
+        // Found in the foreground by the probe, then reported by the system: both reach RUM.
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = build(app, received);
+        await settle();
+        const state: ApplicationStateChangeCallback = app.callback as ApplicationStateChangeCallback;
+        state.onApplicationForeground();
+        expect(count(received, 'app_foreground_detected')).assertEqual(1);
+        expect(count(received, 'app_foreground')).assertEqual(1);
+        // Each background report flushes.
+        state.onApplicationBackground();
+        state.onApplicationBackground();
+        expect(count(received, 'app_background')).assertEqual(2);
+        expect(count(received, 'keep_alive')).assertEqual(2);
+        core.stop();
+        apiVersion(12);
+      });
+
+    it('theStateCallbackAndTheAbilitiesAnnounceEachChangeOnce',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+        const state: ApplicationStateChangeCallback = app.callback as ApplicationStateChangeCallback;
+
+        // A system that reports both: the ability first, the application's state after.
+        abilities.onAbilityBackground(main);
+        state.onApplicationBackground();
+        await pastAbilityGrace();
+        expect(count(received, 'app_background')).assertEqual(1);
+        expect(count(received, 'keep_alive')).assertEqual(1);
+
+        // And the other way round on the way back.
+        state.onApplicationForeground();
+        abilities.onAbilityForeground(main);
+        expect(count(received, 'app_foreground')).assertEqual(1);
+        expect(core.isAppInForeground()).assertTrue();
+        core.stop();
+      });
+
+    it('anAbilityThatDoesNotStayInFrontDecidesNothingDuringTheLaunch',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Still being created: the probe says neither, so the state is unknown.
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_CREATE);
+        const core: FlashcatCore = build(app, received);
+        await settle();
+        const abilities: AbilityLifecycleCallback = app.abilities as AbilityLifecycleCallback;
+        const main: UIAbility = {} as UIAbility;
+
+        // A launch is no return from the background: no app_foreground for it.
+        abilities.onAbilityForeground(main);
+        expect(core.isAppStateKnown()).assertFalse();
+        abilities.onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppStateKnown()).assertFalse();
+        expect(received.indexOf('app_foreground')).assertEqual(-1);
+        expect(received.indexOf('app_background')).assertEqual(-1);
+        core.stop();
+      });
+
+    it('aStoppedCoreDoesNotGoToTheBackgroundAfterItsAbilitiesLeft',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground(main);
+        core.stop();
+        await pastAbilityGrace();
+        expect(received.indexOf('app_background')).assertEqual(-1);
+      });
 
     it('abilityCreationAndDestructionReachRum', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const received: string[] = [];
