@@ -32,6 +32,15 @@ not `getApplicationContext()`. The SDK stores events under that context's
 process and the upload extension (see [Deferred upload](#deferred-upload-optional-background-delivery))
 must use contexts of the same module to share them.
 
+Every event carries the app version from the bundle's `versionName`. To report a
+different one (for example a hot-update build), set it on the builder:
+
+```ts
+new ConfigurationBuilder('<client-token>', 'prod').setVersion('2.4.0-hotfix')
+```
+
+Use the same value in the upload extension's configuration.
+
 ## Permissions
 
 Declare in your app's `module.json5` (`requestPermissions`):

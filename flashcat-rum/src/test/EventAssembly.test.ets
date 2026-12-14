@@ -121,7 +121,7 @@ function drive(r: Rig): void {
   m.addViewAttributes({ 'tab': 'deals' });
   m.addAction(RumActionType.CUSTOM, 'Scroll');
   m.removeAttribute('g.count');
-  r.core.addUserProperties({ 'team': 'blue' });
+  r.core.setUserInfo({ id: 'u-1', name: 'Ann', email: 'ann@example.com', extraInfo: { 'plan': 'pro', 'team': 'blue' } });
   m.addAction(RumActionType.TAP, 'Again', { 'g.tier': 'call-wins' });
   m.removeViewAttributes(['screen']);
   m.startFeatureOperation('checkout', 'k1', { 'step': 1 });
@@ -224,7 +224,7 @@ export default function eventAssemblyTests(): void {
         r.monitor.addAction(RumActionType.TAP, 'b');
         expect(sectionOf(r.scope.lastOfType('action'), 'usr')['id']).assertEqual('u-1');
         expect(sectionOf(r.scope.last(), 'usr')['plan']).assertEqual('free'); // the view document too
-        r.core.addUserProperties({ 'plan': 'pro' });
+        r.core.setUserInfo({ id: 'u-1', extraInfo: { 'plan': 'pro' } });
         r.monitor.addAction(RumActionType.TAP, 'c');
         expect(sectionOf(r.scope.lastOfType('action'), 'usr')['plan']).assertEqual('pro');
         r.core.clearUserInfo();

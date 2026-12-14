@@ -40,10 +40,14 @@ export interface AppLaunchSink {
  * Hooks the frames drawn for one context and returns how to unhook them, or
  * null when nothing could be hooked. `firstDrawFrame` is the system's answer
  * to "is this the window's first frame" where it gives one, null where the
- * frame source cannot tell.
+ * frame source cannot tell. `onDraw`, where the factory calls it, reports a draw
+ * of a window that reports no frames to `onFrame` (a window re-created in a
+ * cached process reports no frame metrics), with when it happened on the
+ * elapsed clock. It ends a warm launch only.
  */
 export type FrameHookFactory =
-  (context: Object, onFrame: (firstDrawFrame: boolean | null) => void) => (() => void) | null;
+  (context: Object, onFrame: (firstDrawFrame: boolean | null) => void,
+    onDraw: (atElapsedMs: number) => void) => (() => void) | null;
 
 class Launch {
   readonly type: StartupType;
@@ -59,6 +63,9 @@ class Launch {
   initialDisplayMs: number = 0;
   // `reportAppFullyDisplayed` was called for it (before or after its first frame).
   fullyDisplayed: boolean = false;
+  // When, on the elapsed clock, if that was before its first frame was known: a draw
+  // is known only some time after it happened, and the call may fall in between.
+  fullyDisplayedAtElapsedMs: number = -1;
   // A context was handed over after this launch began.
   hookedDuringLaunch: boolean = false;
   // A view started before any context of this launch was handed over: a frame
@@ -340,10 +347,15 @@ export class AppLaunchTracker {
     }
     launch.fullyDisplayed = true;
     if (!launch.displayed) {
-      FlashcatLog.usage('reportAppFullyDisplayed called before the first frame: it is reported with the time to initial display');
+      launch.fullyDisplayedAtElapsedMs = this.elapsedMs();
+      FlashcatLog.usage('reportAppFullyDisplayed called before the first frame was known: if it was before, it is reported with the time to initial display');
       return;
     }
-    const durationMs: number = this.elapsedMs() - launch.startElapsedMs;
+    this.reportFullDisplay(launch, this.elapsedMs());
+  }
+
+  private reportFullDisplay(launch: Launch, atElapsedMs: number): void {
+    const durationMs: number = atElapsedMs - launch.startElapsedMs;
     if (!AppLaunchTracker.isDuration(durationMs)) {
       FlashcatLog.d('rum.launch: reportAppFullyDisplayed not measured: the elapsed clock ran backwards');
       return;
@@ -391,15 +403,8 @@ export class AppLaunchTracker {
     if (launch === null || launch.displayed) {
       return;
     }
-    const durationMs: number = this.elapsedMs() - launch.startElapsedMs;
-    if (!AppLaunchTracker.isDuration(durationMs)) {
-      this.launch = null;
-      FlashcatLog.d(`${NOT_OBSERVED}: the elapsed clock ran backwards`);
-      return;
-    }
-    if (durationMs > MAX_INITIAL_DISPLAY_MS) {
-      this.launch = null;
-      FlashcatLog.d(`${NOT_OBSERVED} within 60 s of the launch`);
+    const durationMs: number | null = this.durationOf(launch);
+    if (durationMs === null) {
       return;
     }
     // A return to the foreground has no "first frame" of its own: the next frame
@@ -419,6 +424,76 @@ export class AppLaunchTracker {
         return;
       }
     }
+    this.display(launch, durationMs, nowMs);
+  }
+
+  /** Called from the system's draw callback: nothing may escape into it. */
+  private onDrawContained(watched: Watched, hook: Hook, atElapsedMs: number): void {
+    try {
+      if (watched.hook !== hook) {
+        return;
+      }
+      this.onDraw(watched, atElapsedMs);
+      this.reconcileHooks();
+    } catch (e) {
+      FlashcatLog.e(`rum.launch: draw handling failed: ${e instanceof Error ? e.message : 'error'}`);
+    }
+  }
+
+  /**
+   * A draw of a window that reports no frames: it ends a warm launch whose window
+   * was handed over after the launch began (a window re-created in a cached process
+   * reports no frame metrics at all), at the time of the draw. Nothing else: a cold
+   * launch keeps the frame source's answer whether the frame was the window's first,
+   * and a hot start and a page's load keep ending at the frames they always did.
+   */
+  private onDraw(watched: Watched, atElapsedMs: number): void {
+    const launch: Launch | null = this.launch;
+    if (this.stopped || launch === null || launch.displayed || launch.type !== StartupType.WARM ||
+      watched.seq !== launch.seq) {
+      return;
+    }
+    if (launch.viewBeforeHook) {
+      this.launch = null;
+      FlashcatLog.d(`${NOT_OBSERVED}: a view started before frames were hooked`);
+      return;
+    }
+    const durationMs: number | null = this.durationOf(launch, atElapsedMs);
+    if (durationMs === null) {
+      return;
+    }
+    // Fully displayed after the draw, while the draw was not known yet: its own time.
+    const fullyDisplayedLater: boolean = launch.fullyDisplayed && launch.fullyDisplayedAtElapsedMs > atElapsedMs;
+    if (fullyDisplayedLater) {
+      launch.fullyDisplayed = false;
+    }
+    this.display(launch, durationMs, this.nowMs());
+    if (fullyDisplayedLater) {
+      launch.fullyDisplayed = true;
+      this.reportFullDisplay(launch, launch.fullyDisplayedAtElapsedMs);
+    }
+  }
+
+  /**
+   * How long `launch` ran until `atElapsedMs`, or null (and the launch dropped) when
+   * that is no time to initial display.
+   */
+  private durationOf(launch: Launch, atElapsedMs: number = this.elapsedMs()): number | null {
+    const durationMs: number = atElapsedMs - launch.startElapsedMs;
+    if (!AppLaunchTracker.isDuration(durationMs)) {
+      this.launch = null;
+      FlashcatLog.d(`${NOT_OBSERVED}: the elapsed clock ran backwards`);
+      return null;
+    }
+    if (durationMs > MAX_INITIAL_DISPLAY_MS) {
+      this.launch = null;
+      FlashcatLog.d(`${NOT_OBSERVED} within 60 s of the launch`);
+      return null;
+    }
+    return durationMs;
+  }
+
+  private display(launch: Launch, durationMs: number, nowMs: number): void {
     launch.displayed = true;
     launch.initialDisplayMs = durationMs;
     this.sink.initialDisplay(launch.type, launch.startMs, durationMs * MS_TO_NS, nowMs, launch.fullyDisplayed);
@@ -471,7 +546,8 @@ export class AppLaunchTracker {
       } else if (watched.hook === null && !watched.unsupported) {
         const hook: Hook = new Hook();
         const unhook: (() => void) | null = this.hookFrames(context,
-          (firstDrawFrame: boolean | null): void => this.onFrameContained(watched, hook, firstDrawFrame));
+          (firstDrawFrame: boolean | null): void => this.onFrameContained(watched, hook, firstDrawFrame),
+          (atElapsedMs: number): void => this.onDrawContained(watched, hook, atElapsedMs));
         if (unhook === null) {
           watched.unsupported = true;
         } else {

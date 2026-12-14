@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.1
+
+- `ConfigurationBuilder.setVersion()` sets the app version the SDK reports, in
+  place of the bundle's `versionName` (a hot-update build, for example): on
+  events, remote configuration requests and upload tags. Surrounding whitespace
+  is dropped and a blank value is ignored. Pass the same value to the upload
+  extension's configuration.
+- On API 13 and below, the app's foreground and background are also taken from
+  its abilities' own foreground and background, for a system that does not
+  report the application's state change: the app is in the background once no
+  ability is back in front within 500 ms. Each change is announced once,
+  whichever signal reports it first. From API 14 on, nothing changes.
+- Removed `SdkCore.addUserProperties`: the intake stores only the user's id, name
+  and email (and the anonymous id). Set those with `setUserInfo`; put other
+  dimensions in global or event attributes. An app or library that implements
+  or mocks `SdkCore` can drop its `addUserProperties`. `setUserInfo` and its
+  `extraInfo` are unchanged.
+
 ## 0.9.0
 
 - Events are stored in memory-mapped files by a native library that ships in

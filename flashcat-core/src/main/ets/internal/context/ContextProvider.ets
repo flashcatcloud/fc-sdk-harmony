@@ -387,6 +387,9 @@ export class ContextProvider {
     } catch (_err) {
       // Keep defaults; app info is best-effort.
     }
+    if (this.configuration.version !== undefined) {
+      this.appVersion = this.configuration.version;
+    }
   }
 
   /**
@@ -418,10 +421,6 @@ export class ContextProvider {
       next.extraInfo = copy;
     }
     this.user = next;
-  }
-
-  getUser(): UserInfo {
-    return this.user;
   }
 
   updateFeatureContext(featureName: string, update: Record<string, Object>): void {

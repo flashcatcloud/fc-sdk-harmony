@@ -10,6 +10,11 @@ export class Configuration {
   readonly env: string;
   readonly variant: string;
   readonly service: string | undefined;
+  /**
+   * The app version reported on every event. Undefined → the bundle's
+   * `versionName`.
+   */
+  readonly version: string | undefined;
   readonly site: FlashcatSite;
   /** How often an upload cycle starts. */
   readonly uploadFrequency: UploadFrequency;
@@ -44,12 +49,15 @@ export class Configuration {
     uploadOnWifiOnly: boolean,
     deferredUploadRequiresCharging: boolean,
     verbose: boolean,
-    customEndpoint: string
+    customEndpoint: string,
+    // Last and optional, so that code calling this constructor directly keeps compiling.
+    version: string | undefined = undefined
   ) {
     this.clientToken = clientToken;
     this.env = env;
     this.variant = variant;
     this.service = service;
+    this.version = version;
     this.site = site;
     this.uploadFrequency = uploadFrequency;
     this.batchSize = batchSize;
@@ -68,6 +76,7 @@ export class ConfigurationBuilder {
   private readonly env: string;
   private variant: string = '';
   private service: string | undefined = undefined;
+  private version: string | undefined = undefined;
   private site: FlashcatSite = FlashcatSite.CN;
   private uploadFrequency: UploadFrequency = UploadFrequency.AVERAGE;
   private batchSize: BatchSize = BatchSize.MEDIUM;
@@ -91,6 +100,20 @@ export class ConfigurationBuilder {
 
   setService(service: string): ConfigurationBuilder {
     this.service = service;
+    return this;
+  }
+
+  /**
+   * The app version to report, in place of the bundle's `versionName`. Use it
+   * when the version users see is not the one in app.json5, e.g. a hot-update
+   * build. Surrounding whitespace is dropped; a blank value is ignored, leaving
+   * any version set before in place.
+   */
+  setVersion(version: string): ConfigurationBuilder {
+    const trimmed: string = version.trim();
+    if (trimmed.length > 0) {
+      this.version = trimmed;
+    }
     return this;
   }
 
@@ -188,7 +211,8 @@ export class ConfigurationBuilder {
       this.uploadOnWifiOnly,
       this.deferredUploadRequiresCharging,
       this.verbose,
-      this.customEndpoint
+      this.customEndpoint,
+      this.version
     );
   }
 }

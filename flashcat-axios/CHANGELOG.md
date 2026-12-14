@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- No changes; released together with `@flashcatcloud/core`, `crash`, `rum` and `trace` 0.9.1.
+
 ## 0.9.0
 
 - A request made through a tracked axios instance reports its phases (DNS,
