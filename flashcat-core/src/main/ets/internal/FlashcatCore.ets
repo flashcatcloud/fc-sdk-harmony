@@ -213,10 +213,15 @@ export class FlashcatCore implements SdkCore {
     }
   }
 
-  private abilityLeftForeground(ability: Object): void {
-    // Only an ability seen in front counts: one that came up before the SDK started
-    // (initialized behind a consent dialog, say) is not known to be the last one.
-    if (!this.foregroundAbilities.delete(ability)) {
+  /**
+   * `wentToBackground`: the system says the ability left the foreground. An ability
+   * that came up before the SDK started (initialized behind a consent dialog, say)
+   * was never seen in front: it counts when it goes to the background with no ability
+   * seen in front left, as the app's one ability in front. Destroyed, only an ability
+   * seen in front counts: one created and destroyed in the background says nothing.
+   */
+  private abilityLeftForeground(ability: Object, wentToBackground: boolean): void {
+    if (!this.foregroundAbilities.delete(ability) && !wentToBackground) {
       return;
     }
     if (this.foregroundAbilities.size > 0 || !this.appStateKnown || !this.appForeground ||
@@ -256,7 +261,7 @@ export class FlashcatCore implements SdkCore {
       onAbilityDestroy: (ability: UIAbility): void => {
         // A window stage the system tore down without telling goes with its ability.
         this.windowStageGone(ability);
-        this.abilityLeftForeground(ability);
+        this.abilityLeftForeground(ability, false);
         this.bus.send(RUM_FEATURE_NAME, { 'type': 'ability_destroyed' } as Record<string, Object>);
       },
       onWindowStageCreate: (ability: UIAbility, _stage: window.WindowStage): void =>
@@ -265,7 +270,7 @@ export class FlashcatCore implements SdkCore {
       onWindowStageInactive: (_ability: UIAbility, _stage: window.WindowStage): void => ignore(),
       onWindowStageDestroy: (ability: UIAbility, _stage: window.WindowStage): void => this.windowStageGone(ability),
       onAbilityForeground: (ability: UIAbility): void => this.abilityEnteredForeground(ability),
-      onAbilityBackground: (ability: UIAbility): void => this.abilityLeftForeground(ability),
+      onAbilityBackground: (ability: UIAbility): void => this.abilityLeftForeground(ability, true),
       onAbilityContinue: (_ability: UIAbility): void => ignore()
     };
     try {

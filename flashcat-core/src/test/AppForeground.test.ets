@@ -353,16 +353,37 @@ export default function appForegroundTests(): void {
         core.stop();
       });
 
-    it('anAbilityNeverSeenInFrontDoesNotPutTheAppInTheBackground',
+    it('anSdkStartedAfterItsAbilityCameUpStillSeesTheAppGoToTheBackground',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-        // The SDK started after the app's ability came up: it saw no ability in front.
+        // Initialized after the app's ability came up: it saw no ability in front.
         const received: string[] = [];
         const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
         const core: FlashcatCore = build(app, received);
         await settle();
         received.length = 0;
+        const main: UIAbility = {} as UIAbility;
 
+        // Destroyed without being seen in front: created and gone in the background, says nothing.
         (app.abilities as AbilityLifecycleCallback).onAbilityDestroy({} as UIAbility);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.join(',')).assertEqual('ability_destroyed');
+        received.length = 0;
+
+        // The ability that was in front goes to the background: the app does.
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertFalse();
+        expect(received.join(',')).assertEqual('app_background,keep_alive');
+        core.stop();
+      });
+
+    it('anAbilityNeverSeenInFrontLeavingIsNoBackgroundWhileASeenOneIsInFront',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = await inForeground(app, received, {} as UIAbility);
+
         (app.abilities as AbilityLifecycleCallback).onAbilityBackground({} as UIAbility);
         await pastAbilityGrace();
         expect(core.isAppInForeground()).assertTrue();
