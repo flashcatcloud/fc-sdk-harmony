@@ -137,6 +137,7 @@ class Bench {
   readonly loaded: string[] = [];
   private readonly frames: Map<Object, (firstDrawFrame: boolean | null) => void> =
     new Map<Object, (firstDrawFrame: boolean | null) => void>();
+  private readonly draws: Map<Object, () => void> = new Map<Object, () => void>();
   readonly tracker: AppLaunchTracker;
 
   constructor() {
@@ -156,15 +157,18 @@ class Bench {
       }
     };
     const hooks: FrameHookFactory =
-      (context: Object, onFrame: (firstDrawFrame: boolean | null) => void): (() => void) | null => {
+      (context: Object, onFrame: (firstDrawFrame: boolean | null) => void, onDraw: () => void):
+        (() => void) | null => {
         this.hooksMade += 1;
         if (!this.hookable) {
           return null;
         }
         this.frames.set(context, onFrame);
+        this.draws.set(context, onDraw);
         return (): void => {
           this.unhooked += 1;
           this.frames.delete(context);
+          this.draws.delete(context);
         };
       };
     this.tracker = new AppLaunchTracker(sink, hooks, (): number | null => this.ageMs,
@@ -193,6 +197,15 @@ class Bench {
     const onFrame: ((firstDrawFrame: boolean | null) => void) | undefined = this.frames.get(context);
     if (onFrame !== undefined) {
       onFrame(firstDrawFrame);
+    }
+  }
+
+  /** A draw the frame source does not report as a frame, `afterMs` from now, on the window of `context` only. */
+  drawOn(context: string, afterMs: number): void {
+    this.nowMs += afterMs;
+    const onDraw: (() => void) | undefined = this.draws.get(context);
+    if (onDraw !== undefined) {
+      onDraw();
     }
   }
 
@@ -328,6 +341,67 @@ export default function appLaunchTests(): void {
       b.tracker.attachContext('page-2');
       b.frame(150, true);
       expect(b.report()).assertEqual('ttid:cold_start@99700+500 ttid:warm_start@200000+150');
+    });
+
+    it('aWarmLaunchWhoseWindowReportsNoFrameEndsAtItsFirstDraw', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      // A window re-created in a cached process reports no frame metrics, only draws.
+      const b: Bench = new Bench();
+      b.coldLaunched();
+      b.tracker.onBackground();
+      b.tracker.onAbilityDestroyed();
+      b.nowMs = 200_000;
+      b.tracker.onForeground();
+      b.tracker.onAbilityCreated();
+      b.tracker.attachContext('page-2');
+      b.drawOn('page-2', 150);
+      b.frameOn('page-2', 10, true); // a frame report after all: the launch is over
+      expect(b.report()).assertEqual('ttid:cold_start@99700+500 ttid:warm_start@200000+150');
+    });
+
+    it('aDrawEndsNoColdLaunchNoHotStartAndNoWarmLaunchOfAnotherWindow',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const b: Bench = new Bench();
+        b.ageMs = 300;
+        b.tracker.onAbilityCreated();
+        b.tracker.attachContext('page-1');
+        // Cold: the frame source's answer whether the frame is the window's first decides.
+        b.drawOn('page-1', 100);
+        b.frameOn('page-1', 100, true);
+        expect(b.report()).assertEqual('ttid:cold_start@99700+500');
+
+        // Hot: ends at a frame, not at a draw.
+        b.tracker.onBackground();
+        b.nowMs = 200_000;
+        b.tracker.onForeground();
+        b.drawOn('page-1', 30);
+        b.frameOn('page-1', 20, false);
+        expect(b.report()).assertEqual('ttid:cold_start@99700+500 ttid:hot_start@200000+50');
+
+        // Warm: a draw of a window from before the launch is not its first.
+        b.tracker.onBackground();
+        b.tracker.onAbilityDestroyed();
+        b.nowMs = 300_000;
+        b.tracker.onForeground();
+        b.tracker.onAbilityCreated();
+        b.drawOn('page-1', 40);
+        b.tracker.attachContext('page-2');
+        b.drawOn('page-2', 60);
+        expect(b.report()).assertEqual(
+          'ttid:cold_start@99700+500 ttid:hot_start@200000+50 ttid:warm_start@300000+100');
+      });
+
+    it('aWarmLaunchWithAViewBeforeTheHookIsNotEndedByADraw', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const b: Bench = new Bench();
+      b.coldLaunched();
+      b.tracker.onBackground();
+      b.tracker.onAbilityDestroyed();
+      b.nowMs = 200_000;
+      b.tracker.onForeground();
+      b.tracker.onAbilityCreated();
+      b.tracker.onViewStarted(); // its page started before its window was hooked
+      b.tracker.attachContext('page-2');
+      b.drawOn('page-2', 150);
+      expect(b.report()).assertEqual('ttid:cold_start@99700+500');
     });
 
     it('aWarmLaunchIsNotAlsoAHotStartWhicheverComesFirst', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -720,7 +794,7 @@ export default function appLaunchTests(): void {
     });
 
     it('noFrameHookBelowApi12', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      expect(systemFrameHooks(11)({} as common.UIAbilityContext, (_f: boolean | null): void => {})).assertNull();
+      expect(systemFrameHooks(11)({} as common.UIAbilityContext, (_f: boolean | null): void => {}, (): void => {})).assertNull();
     });
 
     it('api22HooksMeasuredFramesOfTheWindowAlways', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
@@ -729,7 +803,7 @@ export default function appLaunchTests(): void {
       const unhook: (() => void) | null = systemFrameHooks(22)(new UIContext(),
         (firstDrawFrame: boolean | null): void => {
           seen.push(firstDrawFrame);
-        });
+        }, (): void => {});
       await settle();
       // No view, no foreground, any frequency: a launch's first frame comes first.
       const callbacks: Array<(m: Record<string, Object>) => void> =
@@ -742,12 +816,35 @@ export default function appLaunchTests(): void {
       expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
     });
 
+    it('api22AlsoHooksTheDrawsOfTheWindowForAWarmLaunch', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      (fakes()['resetFakes'] as () => void)();
+      const frames: Array<boolean | null> = [];
+      let draws: number = 0;
+      const unhook: (() => void) | null = systemFrameHooks(22)(new UIContext(),
+        (firstDrawFrame: boolean | null): void => {
+          frames.push(firstDrawFrame);
+        }, (): void => {
+          draws += 1;
+        });
+      await settle();
+      const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
+      const willDraw: Array<() => void> = callbacksOf(observer, 'willDraw') as Array<() => void>;
+      expect(willDraw.length).assertEqual(1);
+      willDraw[0]();
+      // A draw is not reported as a frame.
+      expect(draws).assertEqual(1);
+      expect(frames.length).assertEqual(0);
+      (unhook as () => void)();
+      expect(callbacksOf(observer, 'willDraw').length).assertEqual(0);
+      expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
+    });
+
     it('aMalformedFrameReportStaysOutOfTheSystemCallback', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       (fakes()['resetFakes'] as () => void)();
       const seen: Array<boolean | null> = [];
       systemFrameHooks(22)(new UIContext(), (firstDrawFrame: boolean | null): void => {
         seen.push(firstDrawFrame);
-      });
+      }, (): void => {});
       await settle();
       const callback: (m: Record<string, Object>) => void =
         callbacksOf(fakeWindow(), 'frameMetricsMeasured')[0] as (m: Record<string, Object>) => void;
@@ -771,7 +868,7 @@ export default function appLaunchTests(): void {
       const unhook: (() => void) | null = systemFrameHooks(18)({} as common.UIAbilityContext,
         (firstDrawFrame: boolean | null): void => {
           seen.push(firstDrawFrame);
-        });
+        }, (): void => {});
       await settle();
       const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
       const callbacks: Array<() => void> = callbacksOf(observer, 'willDraw') as Array<() => void>;
@@ -788,7 +885,7 @@ export default function appLaunchTests(): void {
       (fakes()['resetFakes'] as () => void)();
       fakeWindow()['failWith'] = 801;
       const unhook: (() => void) | null =
-        systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {});
+        systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {}, (): void => {});
       await settle();
       (unhook as () => void)(); // nothing hooked: unhooking subscribes nothing off
       expect((fakeWindow()['calls'] as string[]).join(',')).assertEqual('');
@@ -798,7 +895,7 @@ export default function appLaunchTests(): void {
         throw new Error('1300002');
       };
       try {
-        expect(systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {})).assertNull();
+        expect(systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {}, (): void => {})).assertNull();
       } finally {
         fakes()['findWindow'] = findWindow;
         (fakes()['resetFakes'] as () => void)();
@@ -808,10 +905,12 @@ export default function appLaunchTests(): void {
     it('anUnhookBeforeTheWindowIsFoundSubscribesNothing', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       (fakes()['resetFakes'] as () => void)();
       const unhook: (() => void) | null =
-        systemFrameHooks(22)({} as common.UIAbilityContext, (_f: boolean | null): void => {});
+        systemFrameHooks(22)({} as common.UIAbilityContext, (_f: boolean | null): void => {}, (): void => {});
       (unhook as () => void)();
       await settle();
       expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
+      const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
+      expect(callbacksOf(observer, 'willDraw').length).assertEqual(0);
     });
 
     it('processAgeIsTheElapsedClockMinusTheProcessStartAndNeverNegative', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {

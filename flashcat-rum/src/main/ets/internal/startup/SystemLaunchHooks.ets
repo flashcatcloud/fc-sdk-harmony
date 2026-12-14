@@ -43,16 +43,19 @@ export function systemElapsedMs(): number {
  * from it in when they listen: from `startViewTracking` until the SDK stops,
  * whatever the vitals frequency, the foreground or the open views say — a
  * launch's first frame comes before any of those is known. On API 22+ every
- * redraw counts and the system names the window's first frame; on API 12–21
- * every `willDraw` counts, scrolling or not, and none is named.
+ * redraw counts and the system names the window's first frame, and every
+ * `willDraw` is passed on as a draw (for the warm launch, whose re-created
+ * window reports no frame metrics); on API 12–21 every `willDraw` counts as a
+ * frame, scrolling or not, and none is named.
  */
 export function systemFrameHooks(apiVersion: number): FrameHookFactory {
   const path: FramePath = framePathFor(apiVersion);
-  return (context: Object, onFrame: (firstDrawFrame: boolean | null) => void): (() => void) | null => {
+  return (context: Object, onFrame: (firstDrawFrame: boolean | null) => void,
+    onDraw: () => void): (() => void) | null => {
     try {
       switch (path) {
-        case FramePath.FRAME_METRICS:
-          return hook<(m: window.FrameMetrics) => void>(
+        case FramePath.FRAME_METRICS: {
+          const offFrames: () => void = hook<(m: window.FrameMetrics) => void>(
             windowOf(context).then((win: window.Window) => new WindowFrameMetrics(win)),
             (m: window.FrameMetrics): void => {
               let first: boolean;
@@ -63,6 +66,16 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
               }
               onFrame(first);
             });
+          // A window re-created in a cached process (a warm launch) reports no frame
+          // metrics; its draws are still announced to the UI observer.
+          const offDraws: () => void = hook<() => void>(
+            uiContextOf(context).then((ui: UIContext) => new ObserverDraw(ui.getUIObserver())),
+            (): void => onDraw());
+          return (): void => {
+            offFrames();
+            offDraws();
+          };
+        }
         case FramePath.SCROLL_DRAW:
           return hook<() => void>(
             uiContextOf(context).then((ui: UIContext) => new ObserverDraw(ui.getUIObserver())),
