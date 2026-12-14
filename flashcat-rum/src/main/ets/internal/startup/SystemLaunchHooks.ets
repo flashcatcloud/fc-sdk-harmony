@@ -43,9 +43,9 @@ export function systemElapsedMs(): number {
  * from it in when they listen: from `startViewTracking` until the SDK stops,
  * whatever the vitals frequency, the foreground or the open views say — a
  * launch's first frame comes before any of those is known. On API 22+ every
- * redraw counts and the system names the window's first frame, and every
- * `willDraw` is passed on as a draw (for the warm launch, whose re-created
- * window reports no frame metrics); on API 12–21 every `willDraw` counts as a
+ * redraw counts and the system names the window's first frame, and the
+ * window's first `willDraw` is passed on as a draw when the window reports no
+ * frame metrics (a warm launch's re-created window); on API 12–21 every `willDraw` counts as a
  * frame, scrolling or not, and none is named.
  */
 // How long a draw waits for the frame metrics of the same window before it counts as
