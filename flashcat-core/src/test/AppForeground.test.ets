@@ -485,6 +485,37 @@ export default function appForegroundTests(): void {
         core2.stop();
       });
 
+    it('theStartupProbeDoesNotOverrideAnAbilityInFrontBeforeTheSdkLeaving',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        // Initialized with the ability already in front; it left before the probe answered.
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = build(app, received);
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground({} as UIAbility);
+        await settle();
+        expect(core.isAppInForeground()).assertFalse();
+        expect(received.indexOf('app_foreground_detected')).assertEqual(-1);
+        core.stop();
+      });
+
+    it('fromApi14OnTheAbilitiesDoNotDecideTheAppState',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        apiVersion(14);
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const main: UIAbility = {} as UIAbility;
+        const core: FlashcatCore = await inForeground(app, received, main);
+        (app.abilities as AbilityLifecycleCallback).onAbilityBackground(main);
+        await pastAbilityGrace();
+        expect(core.isAppInForeground()).assertTrue();
+        expect(received.indexOf('app_background')).assertEqual(-1);
+        // The system's own report still decides.
+        (app.callback as ApplicationStateChangeCallback).onApplicationBackground();
+        expect(core.isAppInForeground()).assertFalse();
+        core.stop();
+        apiVersion(12);
+      });
+
     it('theStateCallbackAndTheAbilitiesAnnounceEachChangeOnce',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const received: string[] = [];

@@ -36,6 +36,11 @@ const WINDOWS_BY_DISPLAY_API: number = 14;
 // an app moving from one of its abilities to another backgrounds the first before the
 // second comes up, and a system that reports the application's state does so sooner.
 const ABILITY_GRACE_MS: number = 500;
+// The last API level the abilities stand in for the application's state on: where the
+// system was seen not to report it (an API 13 emulator). Later systems report it, and
+// there the abilities, which cannot tell what was in front before the SDK started,
+// would only add their own mistakes.
+const ABILITY_STATE_MAX_API: number = 13;
 
 export class FlashcatCore implements SdkCore {
   readonly name: string;
@@ -218,11 +223,20 @@ export class FlashcatCore implements SdkCore {
    * again, unless it comes back to the foreground first.
    *
    * Only an ability seen entering the foreground counts. One already in front when the
-   * SDK started is not known to be the only one: on a system that does not report the
-   * application's state, the first background after such a start is missed, and the
-   * app's state follows its abilities from the next time one comes to the foreground.
+   * SDK started is not known to be the only one: the first background after such a
+   * start is missed, and the app's state follows its abilities from the next time one
+   * comes to the foreground. Two abilities in front at once (split screen) with one of
+   * them already there when the SDK started can still be taken for a background.
+   * Only up to ABILITY_STATE_MAX_API.
    */
+  private static abilitiesStandInForTheSystem(): boolean {
+    return deviceInfo.sdkApiVersion <= ABILITY_STATE_MAX_API;
+  }
+
   private abilityEnteredForeground(ability: Object): void {
+    if (!FlashcatCore.abilitiesStandInForTheSystem()) {
+      return;
+    }
     this.foregroundAbilities.add(ability);
     this.abilitiesMoved = true;
     this.cancelAbilityTimer();
@@ -233,7 +247,15 @@ export class FlashcatCore implements SdkCore {
     }
   }
 
-  private abilityLeftForeground(ability: Object): void {
+  /** `wentToBackground`: the system says so (not a destruction). */
+  private abilityLeftForeground(ability: Object, wentToBackground: boolean): void {
+    if (!FlashcatCore.abilitiesStandInForTheSystem()) {
+      return;
+    }
+    if (wentToBackground) {
+      // Even one never seen in front: the startup probe's answer may predate it.
+      this.abilitiesMoved = true;
+    }
     if (!this.foregroundAbilities.delete(ability)) {
       return;
     }
@@ -296,7 +318,7 @@ export class FlashcatCore implements SdkCore {
       onAbilityDestroy: (ability: UIAbility): void => {
         // A window stage the system tore down without telling goes with its ability.
         this.windowStageGone(ability);
-        this.abilityLeftForeground(ability);
+        this.abilityLeftForeground(ability, false);
         this.bus.send(RUM_FEATURE_NAME, { 'type': 'ability_destroyed' } as Record<string, Object>);
       },
       onWindowStageCreate: (ability: UIAbility, _stage: window.WindowStage): void =>
@@ -305,7 +327,7 @@ export class FlashcatCore implements SdkCore {
       onWindowStageInactive: (_ability: UIAbility, _stage: window.WindowStage): void => ignore(),
       onWindowStageDestroy: (ability: UIAbility, _stage: window.WindowStage): void => this.windowStageGone(ability),
       onAbilityForeground: (ability: UIAbility): void => this.abilityEnteredForeground(ability),
-      onAbilityBackground: (ability: UIAbility): void => this.abilityLeftForeground(ability),
+      onAbilityBackground: (ability: UIAbility): void => this.abilityLeftForeground(ability, true),
       onAbilityContinue: (_ability: UIAbility): void => ignore()
     };
     try {
