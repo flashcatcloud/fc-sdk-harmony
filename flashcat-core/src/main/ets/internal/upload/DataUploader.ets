@@ -76,7 +76,7 @@ export class DataUploader implements BatchUploader {
     return {
       env: configuration.env,
       service: configuration.service ?? '',
-      version: '',
+      version: configuration.version ?? '',
       source: DEFAULT_SOURCE
     };
   }
