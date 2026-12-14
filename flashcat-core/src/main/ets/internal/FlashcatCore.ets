@@ -32,6 +32,10 @@ const SETTING_PREFIX: string = 'setting.';
  */
 /** `window.getWindowsByCoordinate`, the lookup of a window already up without its ability's context. */
 const WINDOWS_BY_DISPLAY_API: number = 14;
+// How long every ability must stay out of the foreground before that alone puts the
+// app in the background: an app moving from one of its abilities to another
+// backgrounds the first before the second comes up.
+const ABILITY_BACKGROUND_GRACE_MS: number = 500;
 
 export class FlashcatCore implements SdkCore {
   readonly name: string;
@@ -49,6 +53,9 @@ export class FlashcatCore implements SdkCore {
   // The context of every ability whose window stage is alive, in creation order:
   // RUM enabled after the windows came up still learns of them.
   private readonly windowContexts: Set<Object> = new Set<Object>();
+  // Every ability seen entering the foreground and not seen leaving it since.
+  private readonly foregroundAbilities: Set<Object> = new Set<Object>();
+  private abilityBackgroundTimer: number = -1;
   // False until the app is known to be in front of the user: a launch the
   // system started in the background (an extension, a wake-up) stays false.
   private appForeground: boolean = false;
@@ -135,27 +142,8 @@ export class FlashcatCore implements SdkCore {
     }
     try {
       this.appStateCallback = {
-        onApplicationForeground: () => {
-          this.appStateObserved = true;
-          this.appStateKnown = true;
-          this.appForeground = true;
-          // The only moment a feature can trust that time has passed: an
-          // in-process timer may not have run for hours while backgrounded.
-          // RUM decides whether this is worth a request (see the console's
-          // refresh_on_foreground) — the core just says when.
-          this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_foreground' } as Record<string, Object>);
-        },
-        onApplicationBackground: () => {
-          this.appStateObserved = true;
-          this.appStateKnown = true;
-          this.appForeground = false;
-          // Before the flush: what stops sampling in the background has to stop
-          // before the flush writes the view documents that close this stretch. From
-          // here the process may be frozen at any moment: whatever RUM is timing now
-          // may not be completed until the app is brought back.
-          this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
-          this.flushAll();
-        }
+        onApplicationForeground: () => this.enterForeground(),
+        onApplicationBackground: () => this.enterBackground()
       };
       this.context.getApplicationContext().on('applicationStateChange', this.appStateCallback);
     } catch (_e) {
@@ -165,6 +153,89 @@ export class FlashcatCore implements SdkCore {
     this.observeAbilities();
     this.findWindowAlreadyUp();
     this.probeForeground();
+  }
+
+  /**
+   * The app came to the foreground: once per change, whichever signal says it first.
+   * A second signal for a change already announced is dropped, so a foreground
+   * that follows a background no signal reported starts no return from the
+   * background (no remote-configuration refresh, no hot start).
+   */
+  private enterForeground(): void {
+    this.appStateObserved = true;
+    if (this.appStateKnown && this.appForeground) {
+      return;
+    }
+    this.appStateKnown = true;
+    this.appForeground = true;
+    // The only moment a feature can trust that time has passed: an
+    // in-process timer may not have run for hours while backgrounded.
+    // RUM decides whether this is worth a request (see the console's
+    // refresh_on_foreground) — the core just says when.
+    this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_foreground' } as Record<string, Object>);
+  }
+
+  /** The app went to the background: announced once per change, whichever signal says it first. */
+  private enterBackground(): void {
+    this.appStateObserved = true;
+    this.cancelAbilityBackgroundTimer();
+    if (this.appStateKnown && !this.appForeground) {
+      // Already known (a launch in the background): nothing to announce, but what is
+      // written so far still goes out before the process can be frozen.
+      this.flushAll();
+      return;
+    }
+    this.appStateKnown = true;
+    this.appForeground = false;
+    // Before the flush: what stops sampling in the background has to stop
+    // before the flush writes the view documents that close this stretch. From
+    // here the process may be frozen at any moment: whatever RUM is timing now
+    // may not be completed until the app is brought back.
+    this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_background' } as Record<string, Object>);
+    this.flushAll();
+  }
+
+  /**
+   * The abilities' own foreground and background, a second signal for the app's state:
+   * some systems (seen on an API 13 emulator) do not report the application's state
+   * change when the user leaves the app. Only a change from a known state is taken
+   * from it — the launch is left to the state callback and the startup probe — and
+   * the app is in the background only once no ability is back in front for
+   * ABILITY_BACKGROUND_GRACE_MS. On such a system the background is announced and the
+   * flush runs that much after the user left: a process frozen sooner sends them only
+   * once it runs again, unless it comes back to the foreground first.
+   */
+  private abilityEnteredForeground(ability: Object): void {
+    this.foregroundAbilities.add(ability);
+    this.cancelAbilityBackgroundTimer();
+    if (this.appStateKnown && !this.appForeground) {
+      this.enterForeground();
+    }
+  }
+
+  private abilityLeftForeground(ability: Object): void {
+    // Only an ability seen in front counts: one that came up before the SDK started
+    // (initialized behind a consent dialog, say) is not known to be the last one.
+    if (!this.foregroundAbilities.delete(ability)) {
+      return;
+    }
+    if (this.foregroundAbilities.size > 0 || !this.appStateKnown || !this.appForeground ||
+      this.abilityBackgroundTimer !== -1) {
+      return;
+    }
+    this.abilityBackgroundTimer = setTimeout((): void => {
+      this.abilityBackgroundTimer = -1;
+      if (this.active && this.foregroundAbilities.size === 0) {
+        this.enterBackground();
+      }
+    }, ABILITY_BACKGROUND_GRACE_MS);
+  }
+
+  private cancelAbilityBackgroundTimer(): void {
+    if (this.abilityBackgroundTimer !== -1) {
+      clearTimeout(this.abilityBackgroundTimer);
+      this.abilityBackgroundTimer = -1;
+    }
   }
 
   /**
@@ -185,6 +256,7 @@ export class FlashcatCore implements SdkCore {
       onAbilityDestroy: (ability: UIAbility): void => {
         // A window stage the system tore down without telling goes with its ability.
         this.windowStageGone(ability);
+        this.abilityLeftForeground(ability);
         this.bus.send(RUM_FEATURE_NAME, { 'type': 'ability_destroyed' } as Record<string, Object>);
       },
       onWindowStageCreate: (ability: UIAbility, _stage: window.WindowStage): void =>
@@ -192,8 +264,8 @@ export class FlashcatCore implements SdkCore {
       onWindowStageActive: (_ability: UIAbility, _stage: window.WindowStage): void => ignore(),
       onWindowStageInactive: (_ability: UIAbility, _stage: window.WindowStage): void => ignore(),
       onWindowStageDestroy: (ability: UIAbility, _stage: window.WindowStage): void => this.windowStageGone(ability),
-      onAbilityForeground: (_ability: UIAbility): void => ignore(),
-      onAbilityBackground: (_ability: UIAbility): void => ignore(),
+      onAbilityForeground: (ability: UIAbility): void => this.abilityEnteredForeground(ability),
+      onAbilityBackground: (ability: UIAbility): void => this.abilityLeftForeground(ability),
       onAbilityContinue: (_ability: UIAbility): void => ignore()
     };
     try {
@@ -576,6 +648,8 @@ export class FlashcatCore implements SdkCore {
       this.abilityLifecycleId = -1;
     }
     this.windowContexts.clear();
+    this.foregroundAbilities.clear();
+    this.cancelAbilityBackgroundTimer();
   }
 
   flush(): void {
