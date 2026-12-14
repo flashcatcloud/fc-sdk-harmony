@@ -2,6 +2,8 @@ import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { common } from '@kit.AbilityKit';
 import { SDK_VERSION } from '../main/ets/internal/Version';
 import { Configuration, ConfigurationBuilder } from '../main/ets/config/Configuration';
+import { BatchProcessingLevel, BatchSize, UploadFrequency } from '../main/ets/config/Batching';
+import { FlashcatSite } from '../main/ets/FlashcatSite';
 import { ContextProvider } from '../main/ets/internal/context/ContextProvider';
 import { DataUploader } from '../main/ets/internal/upload/DataUploader';
 
@@ -34,6 +36,18 @@ export default function appVersionTests(): void {
         expect(configuration.version === undefined).assertTrue();
         expect(versionReported(configuration)).assertEqual(BUNDLE_VERSION_NAME);
       }
+    });
+
+    it('keepsAConfiguredVersionWhenABlankOneFollows', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      expect(new ConfigurationBuilder('token', 'prod').setVersion('2.4.0').setVersion(' ').build().version)
+        .assertEqual('2.4.0');
+    });
+
+    it('keepsTheConstructorOfEarlierReleasesWorking', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const configuration: Configuration = new Configuration('token', 'prod', '', undefined, FlashcatSite.CN,
+        UploadFrequency.AVERAGE, BatchSize.MEDIUM, BatchProcessingLevel.MEDIUM, '', 71001, false, true, false, '');
+      expect(configuration.version === undefined).assertTrue();
+      expect(versionReported(configuration)).assertEqual(BUNDLE_VERSION_NAME);
     });
 
     it('dropsWhitespaceAroundTheConfiguredVersion', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {

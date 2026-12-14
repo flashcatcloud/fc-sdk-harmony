@@ -40,7 +40,6 @@ export class Configuration {
     env: string,
     variant: string,
     service: string | undefined,
-    version: string | undefined,
     site: FlashcatSite,
     uploadFrequency: UploadFrequency,
     batchSize: BatchSize,
@@ -50,7 +49,9 @@ export class Configuration {
     uploadOnWifiOnly: boolean,
     deferredUploadRequiresCharging: boolean,
     verbose: boolean,
-    customEndpoint: string
+    customEndpoint: string,
+    // Last and optional, so that code calling this constructor directly keeps compiling.
+    version: string | undefined = undefined
   ) {
     this.clientToken = clientToken;
     this.env = env;
@@ -105,11 +106,14 @@ export class ConfigurationBuilder {
   /**
    * The app version to report, in place of the bundle's `versionName`. Use it
    * when the version users see is not the one in app.json5, e.g. a hot-update
-   * build. Surrounding whitespace is dropped; a blank value is ignored.
+   * build. Surrounding whitespace is dropped; a blank value is ignored, leaving
+   * any version set before in place.
    */
   setVersion(version: string): ConfigurationBuilder {
     const trimmed: string = version.trim();
-    this.version = trimmed.length > 0 ? trimmed : undefined;
+    if (trimmed.length > 0) {
+      this.version = trimmed;
+    }
     return this;
   }
 
@@ -198,7 +202,6 @@ export class ConfigurationBuilder {
       this.env,
       this.variant,
       this.service,
-      this.version,
       this.site,
       this.uploadFrequency,
       this.batchSize,
@@ -208,7 +211,8 @@ export class ConfigurationBuilder {
       this.uploadOnWifiOnly,
       this.deferredUploadRequiresCharging,
       this.verbose,
-      this.customEndpoint
+      this.customEndpoint,
+      this.version
     );
   }
 }
