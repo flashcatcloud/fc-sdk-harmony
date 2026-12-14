@@ -137,7 +137,8 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
 }
 
 /** Subscribe `callback` once the subscription resolves, unless unhooked first.
- * Neither the lookup nor the system's `on` may throw into the host. */
+ * Neither the lookup nor the system's `on` or `off` may throw into the host: the
+ * unhook also runs inside the system's callbacks and timers. */
 function hook<C>(subscription: Promise<Subscription<C>>, callback: C): () => void {
   let hooked: Subscription<C> | null = null;
   let unhooked: boolean = false;
@@ -158,8 +159,14 @@ function hook<C>(subscription: Promise<Subscription<C>>, callback: C): () => voi
   return (): void => {
     unhooked = true;
     if (hooked !== null) {
-      hooked.off(callback);
+      const s: Subscription<C> = hooked;
       hooked = null;
+      try {
+        s.off(callback);
+      } catch (e) {
+        // A window already torn down: nothing is left to unsubscribe from.
+        FlashcatLog.d(`rum.launch: frames not unhooked (${e instanceof Error ? e.message : 'error'})`);
+      }
     }
   };
 }

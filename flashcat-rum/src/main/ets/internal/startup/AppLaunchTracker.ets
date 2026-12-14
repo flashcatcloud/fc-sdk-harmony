@@ -348,7 +348,7 @@ export class AppLaunchTracker {
     launch.fullyDisplayed = true;
     if (!launch.displayed) {
       launch.fullyDisplayedAtElapsedMs = this.elapsedMs();
-      FlashcatLog.usage('reportAppFullyDisplayed called before the first frame: it is reported with the time to initial display');
+      FlashcatLog.usage('reportAppFullyDisplayed called before the first frame was known: if it was before, it is reported with the time to initial display');
       return;
     }
     this.reportFullDisplay(launch, this.elapsedMs());

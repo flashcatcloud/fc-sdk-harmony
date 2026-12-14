@@ -914,6 +914,39 @@ export default function appLaunchTests(): void {
       (fakes()['resetFakes'] as () => void)();
     });
 
+    it('api22LetsNoFailingUnsubscribeIntoTheHost', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const failingOff = (): void => {
+        throw new Error('401: the window is gone');
+      };
+      // Metrics arriving stop the draws: the frame still gets through.
+      (fakes()['resetFakes'] as () => void)();
+      const frames: Array<boolean | null> = [];
+      systemFrameHooks(22)(new UIContext(), (firstDrawFrame: boolean | null): void => {
+        frames.push(firstDrawFrame);
+      }, (_at: number): void => {});
+      await settle();
+      let observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
+      observer['off'] = failingOff;
+      (callbacksOf(fakeWindow(), 'frameMetricsMeasured')[0] as (m: Record<string, Object>) => void)({ 'firstDrawFrame': true });
+      expect(frames.join(',')).assertEqual('true');
+
+      // The draw wait ending stops the draws: the draw still gets through.
+      (fakes()['resetFakes'] as () => void)();
+      const draws: number[] = [];
+      const unhook: (() => void) | null = systemFrameHooks(22)(new UIContext(), (_f: boolean | null): void => {},
+        (atElapsedMs: number): void => {
+          draws.push(atElapsedMs);
+        });
+      await settle();
+      observer = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
+      observer['off'] = failingOff;
+      (callbacksOf(observer, 'willDraw') as Array<() => void>)[0]();
+      await pastDrawWait();
+      expect(draws.length).assertEqual(1);
+      (unhook as () => void)(); // and unhooking afterwards throws nothing either
+      (fakes()['resetFakes'] as () => void)();
+    });
+
     it('unhookingCancelsADrawWaitingForMetrics', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       (fakes()['resetFakes'] as () => void)();
       let draws: number = 0;
