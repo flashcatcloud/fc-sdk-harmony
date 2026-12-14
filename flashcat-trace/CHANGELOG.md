@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1
+
+- No changes; released together with `@flashcatcloud/core`, `crash`, `rum` and `axios` 0.9.1.
+
 ## 0.9.0
 
 - `stopTracedResource` takes an optional `timing`: the `performanceTiming` of an
