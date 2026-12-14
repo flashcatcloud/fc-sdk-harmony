@@ -166,14 +166,15 @@ export class FlashcatCore implements SdkCore {
   }
 
   /**
-   * The app came to the foreground: once per change, whichever signal says it first.
-   * A second signal for a change already announced is dropped, so a foreground
-   * that follows a background no signal reported starts no return from the
-   * background (no remote-configuration refresh, no hot start).
+   * The app came to the foreground. Where the abilities stand in for the system (up to
+   * ABILITY_STATE_MAX_API), once per change, whichever of the two signals says it first:
+   * a second signal for a change already announced is dropped, so a foreground that
+   * follows a background no signal reported starts no return from the background (no
+   * remote-configuration refresh, no hot start). Elsewhere every report is announced.
    */
   private enterForeground(): void {
     this.appStateObserved = true;
-    if (this.appStateKnown && this.appForeground) {
+    if (FlashcatCore.abilitiesStandInForTheSystem() && this.appStateKnown && this.appForeground) {
       return;
     }
     this.appStateKnown = true;
@@ -186,11 +187,11 @@ export class FlashcatCore implements SdkCore {
     this.bus.send(RUM_FEATURE_NAME, { 'type': 'app_foreground' } as Record<string, Object>);
   }
 
-  /** The app went to the background: announced once per change, whichever signal says it first. */
+  /** The app went to the background: as {@link enterForeground}, once per change where two signals report it. */
   private enterBackground(): void {
     this.appStateObserved = true;
     this.cancelAbilityTimer();
-    if (this.appStateKnown && !this.appForeground) {
+    if (FlashcatCore.abilitiesStandInForTheSystem() && this.appStateKnown && !this.appForeground) {
       // Already known. A launch in the background: nothing to announce, but what is
       // written so far still goes out before the process can be frozen. A background
       // already announced (by the other signal) has been flushed.

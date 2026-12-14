@@ -516,6 +516,27 @@ export default function appForegroundTests(): void {
         apiVersion(12);
       });
 
+    it('fromApi14OnEveryStateReportIsAnnounced',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        apiVersion(14);
+        // Found in the foreground by the probe, then reported by the system: both reach RUM.
+        const received: string[] = [];
+        const app: FakeApp = new FakeApp(appManager.ProcessState.STATE_FOREGROUND);
+        const core: FlashcatCore = build(app, received);
+        await settle();
+        const state: ApplicationStateChangeCallback = app.callback as ApplicationStateChangeCallback;
+        state.onApplicationForeground();
+        expect(count(received, 'app_foreground_detected')).assertEqual(1);
+        expect(count(received, 'app_foreground')).assertEqual(1);
+        // Each background report flushes.
+        state.onApplicationBackground();
+        state.onApplicationBackground();
+        expect(count(received, 'app_background')).assertEqual(2);
+        expect(count(received, 'keep_alive')).assertEqual(2);
+        core.stop();
+        apiVersion(12);
+      });
+
     it('theStateCallbackAndTheAbilitiesAnnounceEachChangeOnce',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const received: string[] = [];
