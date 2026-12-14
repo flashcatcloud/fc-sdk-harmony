@@ -209,6 +209,14 @@ class Bench {
     }
   }
 
+  /** A draw made at `atElapsedMs` and passed on now, on the window of `context` only. */
+  drawMadeAt(context: string, atElapsedMs: number): void {
+    const onDraw: ((atElapsedMs: number) => void) | undefined = this.draws.get(context);
+    if (onDraw !== undefined) {
+      onDraw(atElapsedMs);
+    }
+  }
+
   /** Cold launch measured: the process is `ageMs` old at ability creation. */
   coldLaunched(): void {
     this.tracker.onAbilityCreated();
@@ -619,6 +627,37 @@ export default function appLaunchTests(): void {
       expect(b.report()).assertEqual('');
     });
 
+    it('fullDisplayWhileADrawIsPassedOnKeepsItsOwnTime', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      // A draw is passed on some time after it was made: a full display in between came after it.
+      const warm = (): Bench => {
+        const b: Bench = new Bench();
+        b.coldLaunched();
+        b.tracker.onBackground();
+        b.tracker.onAbilityDestroyed();
+        b.nowMs = 200_000;
+        b.tracker.onForeground();
+        b.tracker.onAbilityCreated();
+        b.tracker.attachContext('page-2');
+        return b;
+      };
+      const after: Bench = warm();
+      after.nowMs += 210;
+      after.tracker.onFullyDisplayed();
+      after.nowMs += 40;
+      after.drawMadeAt('page-2', 200_150);
+      expect(after.report()).assertEqual(
+        'ttid:cold_start@99700+500 ttid:warm_start@200000+150 ttfd:warm_start@200000+210');
+
+      // Before the draw was made: reported with it, at the same value.
+      const before: Bench = warm();
+      before.nowMs += 100;
+      before.tracker.onFullyDisplayed();
+      before.nowMs += 150;
+      before.drawMadeAt('page-2', 200_150);
+      expect(before.report()).assertEqual(
+        'ttid:cold_start@99700+500 ttid:warm_start@200000+150 ttfd(=ttid):warm_start@200000+150');
+    });
+
     it('fullDisplayRunsFromTheLaunchStartAfterItsFirstFrame', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const b: Bench = new Bench();
       b.tracker.onAbilityCreated();
@@ -842,6 +881,8 @@ export default function appLaunchTests(): void {
       expect(draws.length).assertEqual(1);
       expect(Number.isFinite(draws[0])).assertTrue();
       expect(frames.length).assertEqual(0); // a draw is not reported as a frame
+      // Only the first draw is of use: the draws are no longer listened to.
+      expect(callbacksOf(observer, 'willDraw').length).assertEqual(0);
       (unhook as () => void)();
       expect(callbacksOf(observer, 'willDraw').length).assertEqual(0);
       expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
@@ -864,6 +905,7 @@ export default function appLaunchTests(): void {
       // The draw comes first, its frame's metrics right after: the frame decides.
       willDraw();
       metrics({ 'firstDrawFrame': true });
+      expect(callbacksOf(observer, 'willDraw').length).assertEqual(0); // no longer listened to
       await pastDrawWait();
       willDraw(); // and every later draw of that window
       await pastDrawWait();

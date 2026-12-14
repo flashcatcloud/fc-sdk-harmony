@@ -63,6 +63,9 @@ class Launch {
   initialDisplayMs: number = 0;
   // `reportAppFullyDisplayed` was called for it (before or after its first frame).
   fullyDisplayed: boolean = false;
+  // When, on the elapsed clock, if that was before its first frame was known: a draw
+  // is known only some time after it happened, and the call may fall in between.
+  fullyDisplayedAtElapsedMs: number = -1;
   // A context was handed over after this launch began.
   hookedDuringLaunch: boolean = false;
   // A view started before any context of this launch was handed over: a frame
@@ -344,10 +347,15 @@ export class AppLaunchTracker {
     }
     launch.fullyDisplayed = true;
     if (!launch.displayed) {
+      launch.fullyDisplayedAtElapsedMs = this.elapsedMs();
       FlashcatLog.usage('reportAppFullyDisplayed called before the first frame: it is reported with the time to initial display');
       return;
     }
-    const durationMs: number = this.elapsedMs() - launch.startElapsedMs;
+    this.reportFullDisplay(launch, this.elapsedMs());
+  }
+
+  private reportFullDisplay(launch: Launch, atElapsedMs: number): void {
+    const durationMs: number = atElapsedMs - launch.startElapsedMs;
     if (!AppLaunchTracker.isDuration(durationMs)) {
       FlashcatLog.d('rum.launch: reportAppFullyDisplayed not measured: the elapsed clock ran backwards');
       return;
@@ -451,8 +459,18 @@ export class AppLaunchTracker {
       return;
     }
     const durationMs: number | null = this.durationOf(launch, atElapsedMs);
-    if (durationMs !== null) {
-      this.display(launch, durationMs, this.nowMs());
+    if (durationMs === null) {
+      return;
+    }
+    // Fully displayed after the draw, while the draw was not known yet: its own time.
+    const fullyDisplayedLater: boolean = launch.fullyDisplayed && launch.fullyDisplayedAtElapsedMs > atElapsedMs;
+    if (fullyDisplayedLater) {
+      launch.fullyDisplayed = false;
+    }
+    this.display(launch, durationMs, this.nowMs());
+    if (fullyDisplayedLater) {
+      launch.fullyDisplayed = true;
+      this.reportFullDisplay(launch, launch.fullyDisplayedAtElapsedMs);
     }
   }
 

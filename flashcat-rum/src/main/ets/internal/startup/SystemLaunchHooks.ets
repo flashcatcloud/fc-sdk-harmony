@@ -63,9 +63,19 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
           // metrics; its draws are still announced to the UI observer. A draw is passed
           // on, with the time it happened, only for a window that has reported no frame
           // metrics, not even for that draw: a window that reports them keeps its frames'
-          // answer whether a frame was its first.
+          // answer whether a frame was its first. Only the window's first draw is of use:
+          // the draws are no longer listened to once it is settled.
           let metricsSeen: boolean = false;
+          let drawSeen: boolean = false;
           let drawTimer: number = -1;
+          let drawsOff: boolean = false;
+          let offDraws: () => void = (): void => {};
+          const stopDraws = (): void => {
+            if (!drawsOff) {
+              drawsOff = true;
+              offDraws();
+            }
+          };
           const cancelDraw = (): void => {
             if (drawTimer !== -1) {
               clearTimeout(drawTimer);
@@ -77,6 +87,7 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
             (m: window.FrameMetrics): void => {
               metricsSeen = true;
               cancelDraw();
+              stopDraws();
               let first: boolean;
               try {
                 first = m.firstDrawFrame === true;
@@ -85,15 +96,17 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
               }
               onFrame(first);
             });
-          const offDraws: () => void = hook<() => void>(
+          offDraws = hook<() => void>(
             uiContextOf(context).then((ui: UIContext) => new ObserverDraw(ui.getUIObserver())),
             (): void => {
-              if (metricsSeen || drawTimer !== -1) {
+              if (metricsSeen || drawSeen) {
                 return;
               }
+              drawSeen = true;
               const atElapsedMs: number = systemElapsedMs();
               drawTimer = setTimeout((): void => {
                 drawTimer = -1;
+                stopDraws();
                 if (!metricsSeen) {
                   onDraw(atElapsedMs);
                 }
@@ -104,7 +117,7 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
             try {
               offFrames();
             } finally {
-              offDraws();
+              stopDraws();
             }
           };
         }
