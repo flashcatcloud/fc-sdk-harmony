@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2
+
+- No changes; released together with `@flashcatcloud/crash` 0.9.2.
+
 ## 0.9.1
 
 - No changes; released together with `@flashcatcloud/core`, `crash`, `rum` and `trace` 0.9.1.

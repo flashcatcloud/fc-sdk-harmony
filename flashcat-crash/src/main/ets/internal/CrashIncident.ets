@@ -37,7 +37,13 @@ export class CrashFingerprint {
     const normalizedName: string = name.trim().toLowerCase();
     // Trim again after the cut: a prefix cut on whitespace must normalize the
     // same whether it was cut here (APP_CRASH copy) or already when parsed (live).
-    const normalizedMessage: string = CrashFingerprint.truncate(message.trim(), MAX_MESSAGE_CHARS).trim();
+    // For an error that carries a business error code (a system API throwing a
+    // BusinessError), the onUnhandledException text puts an "Error code:<n>"
+    // line between the message and the stack; the Error object handed to
+    // onException has no such field. Left in, the code made the two callbacks
+    // of one fault fingerprint differently, and the fault was reported twice.
+    const normalizedMessage: string = CrashFingerprint.truncate(message.trim(), MAX_MESSAGE_CHARS).trim()
+      .replace(/\n[ \t]*Error code:[ \t]*-?\d+$/, '').trim();
     const frame: string = CrashFingerprint.normalizeFrame(CrashFingerprint.firstFrame(stack));
     return CrashFingerprint.fnv1a(`${normalizedName}\n${normalizedMessage}\n${frame}`);
   }

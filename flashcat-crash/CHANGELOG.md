@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.2
+
+- An uncaught error that carries a business error code (for example a
+  `BusinessError` thrown by a system API such as `resourceManager.getStringSync`)
+  is reported once instead of twice. The two error callbacks of the fault now
+  agree on its fingerprint; the code itself is still part of the reported message.
+
 ## 0.9.1
 
 - No changes; released together with `@flashcatcloud/core`, `rum`, `trace` and `axios` 0.9.1.
