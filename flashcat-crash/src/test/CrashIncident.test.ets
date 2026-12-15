@@ -126,6 +126,44 @@ export default function crashIncidentTests(): void {
         .assertEqual('    at onCreate (a.ets:1:1)\nHybridStack:');
     });
 
+    it('fingerprintsBothCallbacksOfABusinessErrorAlike',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // onUnhandledException text of a system API's BusinessError: an
+        // "Error code:" line after the message, native frames after the JS ones.
+        const message: string = 'Invalid resource ID: 0. ID not found in loaded hap/hsp packages. Please confirm:\n' +
+          '        1. Whether the resource ID is correct;\n' +
+          '        2. Whether the context used matches the resource.';
+        const jsStack: string = '    at anonymous entry (entry/src/main/ets/pages/Index.ets:199:40)';
+        const unhandled: string = `Error name:Error\nError message:${message}\nError code:9001001\nStacktrace:\n` +
+          `${jsStack}\nHybridStack:\n` +
+          '#00 pc 0000000000413db0 /system/lib64/platformsdk/libark_jsruntime.so(288c26e6d639b21a)\n' +
+          '#01 pc 0000000000069954 /system/lib64/platformsdk/libace_napi.z.so(napi_create_range_error+288)';
+        // onException: the Error object rendered in the labeled shape. It has
+        // no code field and only the JS frames.
+        const exception: string = `Error name:Error\nError message:${message}\nStacktrace:\n${jsStack}`;
+
+        expect(CrashFingerprint.fromText(unhandled)).assertEqual(CrashFingerprint.fromText(exception));
+        const guard: LiveCrashIncidentGuard = new LiveCrashIncidentGuard(2000);
+        guard.remember(CrashFingerprint.fromText(unhandled), 1000, 'unhandled');
+        expect(guard.isDuplicate(CrashFingerprint.fromText(exception), 1002, 'exception')).assertTrue();
+        // The code stays in what is reported; only the fingerprint ignores it.
+        expect(CrashFingerprint.partsFromText(unhandled).message.endsWith('Error code:9001001')).assertTrue();
+      });
+
+    it('fingerprintsAMultiLineMessageWithAnErrorCodeAlike',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const stack: string = '    at load (entry/src/main/ets/pages/Index.ets:12:5)';
+        const unhandled: string =
+          `Error name:BusinessError\nError message:first line\nsecond line\nError code:401\nStacktrace:\n${stack}`;
+        const exception: string = `Error name:BusinessError\nError message:first line\nsecond line\nStacktrace:\n${stack}`;
+
+        expect(CrashFingerprint.fromText(unhandled)).assertEqual(CrashFingerprint.fromText(exception));
+        // Every line of the message still counts: a different second line is a
+        // different fault.
+        const other: string = `Error name:BusinessError\nError message:first line\nother line\nStacktrace:\n${stack}`;
+        expect(CrashFingerprint.fromText(unhandled) === CrashFingerprint.fromText(other)).assertFalse();
+      });
+
     it('changesWhenMessageChanges', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const first: string = CrashFingerprint.fromParts(
         'Error', 'first', 'Error: first\n    at run (/data/app/Index.ets:10:2)');
