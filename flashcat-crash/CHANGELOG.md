@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
 
 - An uncaught error that carries a business error code (for example a
   `BusinessError` thrown by a system API such as `resourceManager.getStringSync`)
