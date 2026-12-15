@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2
+
+- No changes; released together with `@flashcatcloud/crash` 0.9.2.
+
 ## 0.9.1
 
 - A warm launch (the process kept, the ability re-created) reports its time to

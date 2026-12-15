@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2
+
+- No changes; released together with `@flashcatcloud/crash` 0.9.2.
+
 ## 0.9.1
 
 - `ConfigurationBuilder.setVersion()` sets the app version the SDK reports, in
