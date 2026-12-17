@@ -1,7 +1,7 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import {
   SESSION_REPLAY_HIDDEN,
-  buildScreen, diffWireframes, Screen, TextAndInputPrivacy, toRgba, toVp, Wireframe, WireframeMutations
+  buildScreen, diffWireframes, INSPECTOR_FILTERS, Screen, TextAndInputPrivacy, toRgba, toVp, Wireframe, WireframeMutations
 } from '../main/ets/internal/WireframeBuilder';
 
 // A trimmed inspector tree as UIContext.getFilteredInspectorTree returns it
@@ -320,6 +320,75 @@ export default function wireframeBuilderTests(): void {
       const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL);
       expect(byId(screen, 4)).assertUndefined();
       expect(byId(screen, 8)?.shapeStyle?.backgroundColor).assertEqual('#2563ebff');
+    });
+    it('drawsComponentsWithoutTheirOwnTextOrBackground', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tree: string = JSON.stringify({
+        '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1', '$children': [
+          { '$type': 'Text', '$ID': 1, '$rect': '[0.00, 0.00],[400.00,20.00]', '$attrs': { 'content': 'plain blue' }, '$children': [
+            { '$type': 'Span', '$ID': 2, '$rect': '[0.00, 0.00],[400.00,20.00]', '$attrs': { 'content': 'plain ' } },
+            { '$type': 'Span', '$ID': 3, '$rect': '[0.00, 0.00],[400.00,20.00]', '$attrs': { 'content': 'blue' } }] },
+          { '$type': 'Hyperlink', '$ID': 4, '$rect': '[0.00, 20.00],[400.00,40.00]', '$attrs': { 'content': 'a link', 'color': '#FF0A59F7' } },
+          { '$type': 'Select', '$ID': 5, '$rect': '[0.00, 40.00],[400.00,60.00]', '$attrs': { 'value': 'Option two' } },
+          { '$type': 'BarItem', '$ID': 6, '$rect': '[0.00, 60.00],[400.00,80.00]', '$attrs': { 'label': 'Tool A' } },
+          { '$type': 'Marquee', '$ID': 7, '$rect': '[0.00, 80.00],[400.00,100.00]', '$attrs': { 'src': 'news' }, '$children': [
+            { '$type': 'Text', '$ID': 8, '$rect': '[-300.00, 80.00],[100.00,100.00]', '$attrs': { 'content': 'news' } }] },
+          { '$type': 'Circle', '$ID': 9, '$rect': '[0.00, 100.00],[40.00,140.00]', '$attrs': { 'fill': '#FFFF0000' } },
+          { '$type': 'Rect', '$ID': 10, '$rect': '[0.00, 140.00],[60.00,170.00]', '$attrs': { 'fill': '#FF0000FF', 'radiusWidth': 8 } },
+          { '$type': 'Divider', '$ID': 11, '$rect': '[0.00, 170.00],[400.00,172.00]', '$attrs': { 'color': '#FF9E9E9E' } },
+          { '$type': 'QRCode', '$ID': 12, '$rect': '[0.00, 180.00],[64.00,244.00]', '$attrs': { 'value': 'secret link' } },
+          { '$type': 'Row', '$ID': 13, '$rect': '[0.00, 250.00],[400.00,290.00]', '$attrs': {
+            'linearGradient': { 'angle': '90.00px', 'colors': [['#FFFF0000', '0.000000'], ['#FF0000FF', '1.000000']] } } }
+        ]
+      });
+      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      // The spans are in the text once, not again on top of it.
+      expect(byId(screen, 1 * 4 + 1)?.text).assertEqual('plain blue');
+      expect(byId(screen, 2 * 4 + 1)).assertUndefined();
+      expect(byId(screen, 3 * 4 + 1)).assertUndefined();
+      expect(byId(screen, 4 * 4 + 1)?.text).assertEqual('a link');
+      expect(byId(screen, 4 * 4 + 1)?.textStyle?.color).assertEqual('#0a59f7ff');
+      expect(byId(screen, 5 * 4 + 1)?.text).assertEqual('Option two');
+      expect(byId(screen, 6 * 4 + 1)?.text).assertEqual('Tool A');
+      // A marquee shows its text in its own frame, not the scrolling copy.
+      expect(byId(screen, 7 * 4 + 1)?.text).assertEqual('news');
+      expect(byId(screen, 8 * 4 + 1)).assertUndefined();
+      expect(byId(screen, 9 * 4)?.shapeStyle?.backgroundColor).assertEqual('#ff0000ff');
+      expect(byId(screen, 9 * 4)?.shapeStyle?.cornerRadius).assertEqual(20);
+      expect(byId(screen, 10 * 4)?.shapeStyle?.cornerRadius).assertEqual(8);
+      expect(byId(screen, 11 * 4)?.shapeStyle?.backgroundColor).assertEqual('#9e9e9eff');
+      expect(byId(screen, 12 * 4)?.type).assertEqual('placeholder');
+      expect(byId(screen, 13 * 4)?.shapeStyle?.backgroundColor).assertEqual('#ff0000ff');
+      // The recorder asks the inspector only for INSPECTOR_FILTERS: what is read here must be in it.
+      ['src', 'fill', 'radiusWidth', 'linearGradient', 'value', 'label', 'color', 'constructor'].forEach((k: string) => {
+        expect(INSPECTOR_FILTERS.includes(k)).assertTrue();
+      });
+      const masked: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL);
+      expect(byId(masked, 5 * 4 + 1)?.text).assertEqual('xxxxxx xxx');
+      expect(byId(masked, 7 * 4 + 1)?.text).assertEqual('xxxx');
+    });
+
+    it('keepsStickyHeadersOnTopAndDrawsVerticalSlidersAndDarkWindows', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tree: string = JSON.stringify({
+        '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1', '$children': [
+          { '$type': 'ListItemGroup', '$ID': 1, '$rect': '[0.00, 0.00],[400.00,400.00]', '$attrs': {}, '$children': [
+            { '$type': 'Text', '$ID': 2, '$rect': '[0.00, 0.00],[400.00,40.00]', '$attrs': { 'content': 'Group 1', 'backgroundColor': '#FFBBDEFB' } },
+            { '$type': 'ListItem', '$ID': 3, '$rect': '[0.00, -10.00],[400.00,40.00]', '$attrs': { 'backgroundColor': '#FFF5F5F5' } }] },
+          { '$type': 'Slider', '$ID': 4, '$rect': '[0.00, 400.00],[40.00,500.00]', '$attrs': {
+            'constructor': { 'value': '25', 'min': '0', 'max': '100', 'direction': 'Axis.Vertical' }, 'trackThickness': '4.00vp' } }
+        ]
+      });
+      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS, true);
+      const ids: number[] = screen.wireframes.map((w: Wireframe) => w.id);
+      // The window first, the header after the item it stays over.
+      expect(ids[0]).assertEqual(2147483647);
+      expect(screen.wireframes[0].shapeStyle?.backgroundColor).assertEqual('#000000ff');
+      expect(ids.indexOf(2 * 4) > ids.indexOf(3 * 4)).assertTrue();
+      // Upright track, filled a quarter of the way down.
+      const track: Wireframe | undefined = byId(screen, 4 * 4);
+      expect(track?.width).assertEqual(4);
+      expect(track?.height).assertEqual(84);
+      expect(byId(screen, 4 * 4 + 2)?.height).assertEqual(21);
+      expect(buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).wireframes[0].id).assertEqual(3 * 4);
     });
   });
 }

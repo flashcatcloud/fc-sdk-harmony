@@ -24,8 +24,16 @@ them; nothing else needs to be wired.
   cards (a background blur is drawn nearly opaque).
 - Taps on components that handle a click (`onClick`); a touch on anything else is not
   recorded. Swipes and scrolls show as the content moving.
-- Images, icons, canvases, videos and web views as grey placeholders.
-- Not recorded: toasts and other system windows, the keyboard.
+- Circles, ellipses, rectangles and dividers in their colour; a gradient
+  background as its first colour.
+- Images, icons, canvases, videos and web views as grey placeholders, and so
+  are components that draw themselves (QR codes, ratings, gauges, data panels,
+  pattern locks, paths, polygons and lines).
+- Approximated: a text keeps its size and colour, not its weight or decoration,
+  and a text made of spans takes one colour; rotation, scaling and shadows are
+  not drawn.
+- Not recorded: toasts and other system windows (the keyboard, the system's
+  save-password prompt).
 - One window at a time: an app showing several windows at once (split screen
   on a tablet or 2-in-1) replays them as one, mixed together.
 

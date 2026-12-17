@@ -83,7 +83,9 @@ export const INSPECTOR_FILTERS: string[] = [
   // Controls that draw themselves from their state rather than from a background.
   'isOn', 'select', 'checked', 'shape', 'selectedColor', 'unselectedColor', 'switchPointColor', 'pointRadius',
   'radioStyle', 'value', 'total', 'color', 'constructor', 'trackThickness', 'trackColor',
-  'blockColor', 'blockSize'
+  'blockColor', 'blockSize',
+  // A marquee's text, a shape's fill and corners, a gradient background.
+  'src', 'fill', 'radiusWidth', 'linearGradient'
 ];
 
 // Wireframe ids per inspector node: its box, its text, and two more for controls drawn in parts.
@@ -115,7 +117,8 @@ function clipOf(frame: number[], bounds: Bounds | undefined): WireframeClip | un
   return clip.top + clip.bottom + clip.left + clip.right === 0 ? undefined : clip;
 }
 
-const TEXT_TYPES = new Set<string>(['Text', 'Span', 'Button', 'TextInput', 'TextArea', 'Search']);
+const TEXT_TYPES = new Set<string>(['Text', 'Span', 'Button', 'TextInput', 'TextArea', 'Search', 'Hyperlink', 'Select',
+  'BarItem']);
 // What an unset unselectedColor reads as; the switch then shows the theme's light grey track.
 const UNSET_COLOR = '#FF000000';
 const OFF_TRACK = '#0000001a';
@@ -123,7 +126,18 @@ const CHECK_MARK = '\u2713';
 const INPUT_TYPES = new Set<string>(['TextInput', 'TextArea', 'Search']);
 // SymbolGlyph is an icon drawn from a symbol font: its "text" is a code point no browser can show.
 const IMAGE_TYPES = new Set<string>(['Image', 'ImageSpan', 'ImageAnimator', 'XComponent', 'Canvas', 'Video', 'Web',
-  'SymbolGlyph']);
+  'SymbolGlyph',
+  // Drawn by the component itself, with nothing inside to read: a box of the right size says something is there.
+  'QRCode', 'Rating', 'PatternLock', 'Gauge', 'DataPanel', 'Path', 'Polygon', 'Polyline', 'Line']);
+/** Shapes drawn from their fill: what the box is filled with is what shows. */
+const FILLED_SHAPES = new Set<string>(['Circle', 'Ellipse', 'Rect']);
+
+/** The window behind the app's own backgrounds, in dark mode (the player's page is white). */
+const DARK_WINDOW = '#000000ff';
+
+/** Its id: past every `$ID * IDS_PER_NODE + part`. */
+const WINDOW_ID = 2147483647;
+
 const SENSITIVE_INPUT = /password|email|phone|one_?time/i;
 
 /** "#AARRGGBB" (ArkUI) -> "#RRGGBBAA" (replay format); undefined when fully transparent. */
@@ -223,7 +237,10 @@ function textOf(type: string, attrs: Record<string, Object>, privacy: TextAndInp
     }
     return value;
   }
-  const text = (attrs['content'] as string) ?? (attrs['label'] as string) ?? '';
+  // A Marquee scrolls a copy of `src`; a Select shows the chosen option as `value`.
+  const shown: Object | undefined = type === 'Marquee' ? attrs['src'] : type === 'Select' ? attrs['value'] :
+    attrs['content'] ?? attrs['label'];
+  const text: string = typeof shown === 'string' ? shown : '';
   if (text.length === 0) {
     return undefined;
   }
@@ -340,6 +357,18 @@ function controlWireframes(type: string, attrs: Record<string, Object>, frame: n
     const blockSize: Record<string, Object> = attrObject(attrs, 'blockSize');
     const block: number = toVp(blockSize['width'], density) || 16;
     const thickness: number = toVp(attrs['trackThickness'], density) || 4;
+    if (`${range['direction'] ?? ''}`.includes('Vertical')) {
+      // Filled from the top, like the horizontal one from the left.
+      const top: number = y + block / 2;
+      const length: number = Math.max(0, height - block);
+      const trackX: number = x + (width - thickness) / 2;
+      return [
+        box(base, trackX, top, thickness, length, toRgba(attrString(attrs, 'trackColor')) ?? OFF_TRACK, thickness / 2),
+        box(base + 2, trackX, top, thickness, length * fraction, toRgba(attrString(attrs, 'selectedColor')) ?? '#0a59f7ff', thickness / 2),
+        box(base + 3, x + (width - block) / 2, top + length * fraction - block / 2, block, block,
+          toRgba(attrString(attrs, 'blockColor')) ?? '#ffffffff', block / 2, { color: OFF_TRACK, width: 1 })
+      ];
+    }
     const left: number = x + block / 2;
     const length: number = Math.max(0, width - block);
     const trackY: number = y + (height - thickness) / 2;
@@ -359,6 +388,25 @@ function controlWireframes(type: string, attrs: Record<string, Object>, frame: n
     ];
   }
   return undefined;
+}
+
+/** The first colour of a linear gradient: a flat stand-in the player can draw. */
+function gradientStart(gradient: Object | undefined): string | undefined {
+  let value: Object | undefined = gradient;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value) as Object;
+    } catch (e) {
+      return undefined;
+    }
+  }
+  const colors: Object | undefined = typeof value === 'object' && value !== null ?
+    (value as Record<string, Object>)['colors'] : undefined;
+  if (!Array.isArray(colors) || colors.length === 0) {
+    return undefined;
+  }
+  const first: Object = (colors as Object[])[0];
+  return toRgba(Array.isArray(first) ? (first as Object[])[0] : first);
 }
 
 /**
@@ -431,13 +479,16 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
     let drawsItself: boolean = false;
     if (!offscreen && frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
       const id = node.$ID * IDS_PER_NODE;
-      const background = toRgba(attrs['backgroundColor']) ?? blurSurface(attrs['backgroundBlurStyle'], dark);
+      const background = toRgba(attrs['backgroundColor']) ?? gradientStart(attrs['linearGradient']) ??
+        blurSurface(attrs['backgroundBlurStyle'], dark) ??
+        (FILLED_SHAPES.has(type) ? toRgba(attrs['fill']) : type === 'Divider' ? toRgba(attrs['color']) : undefined);
       const borderWidth = toVp(attrs['borderWidth'], density);
       const borderColor = toRgba(attrs['borderColor']);
       const shapeStyle: ShapeStyle | undefined = background ? {
         backgroundColor: background,
         opacity: opacity,
-        cornerRadius: toVp(attrs['borderRadius'], density)
+        cornerRadius: type === 'Circle' || type === 'Ellipse' ? Math.min(frame[2], frame[3]) / 2 :
+          toVp(type === 'Rect' ? `${attrs['radiusWidth'] ?? 0}px` : attrs['borderRadius'], density)
       } : undefined;
       const border: ShapeBorder | undefined =
         borderWidth > 0 && borderColor ? { color: borderColor, width: borderWidth } : undefined;
@@ -454,7 +505,8 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
 
       // A Button built with a label carries it as `label`; one built around its
       // own children has no label and its texts come from those children.
-      const text = TEXT_TYPES.has(type) && control === undefined ? textOf(type, attrs, privacy, typedIn) : undefined;
+      const text = (TEXT_TYPES.has(type) || type === 'Marquee') && control === undefined ?
+        textOf(type, attrs, privacy, typedIn) : undefined;
       if (text !== undefined) {
         out.push({
           id: id + 1,
@@ -464,7 +516,7 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
           textStyle: {
             family: fontFamily(attrs['fontFamily'] as string),
             size: toVp(attrs['fontSize'], density) || 16,
-            color: toRgba(attrs['fontColor']) ?? '#000000ff'
+            color: toRgba(attrs['fontColor']) ?? toRgba(attrs['color']) ?? '#000000ff'
           },
           textPosition: {
             padding: INPUT_TYPES.has(type) ? { 'left': 12, 'right': 12 } as Record<string, number> : {} as Record<string, number>,
@@ -485,10 +537,19 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
         }
       }
     }
-    if (drawsItself) {
+    if (drawsItself || type === 'Marquee') {
       return;
     }
-    for (const child of node.$children ?? []) {
+    let children: InspectorNode[] = node.$children ?? [];
+    if (type === 'Text') {
+      // A Text's content already holds its spans' texts, and its spans carry no place of their own.
+      children = children.filter((c: InspectorNode) => c.$type !== 'Span');
+    } else if (type === 'ListItemGroup') {
+      // A sticky header (or footer) stays over the items scrolling under it.
+      children = children.filter((c: InspectorNode) => c.$type === 'ListItem')
+        .concat(children.filter((c: InspectorNode) => c.$type !== 'ListItem'));
+    }
+    for (const child of children) {
       visit(child, childBounds, typedIn || type === 'RichEditor');
     }
   };
@@ -497,6 +558,9 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
   // The window clips everything: what lies wholly outside it (the other pages
   // of a swiper, content below an unscrolled column) is not on screen.
   const windowBounds: Bounds | undefined = width > 0 && height > 0 ? [0, 0, width, height] : undefined;
+  if (dark && windowBounds !== undefined) {
+    out.push(box(WINDOW_ID, 0, 0, width, height, DARK_WINDOW, 0));
+  }
   for (const child of root.$children ?? []) {
     visit(child, windowBounds, false);
   }
