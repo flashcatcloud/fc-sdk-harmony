@@ -17,7 +17,7 @@ Notes for anyone (human or coding agent) changing or releasing this repository.
 
 ## Releasing the SDK packages (OHPM)
 
-The five packages `@flashcatcloud/core`, `rum`, `crash`, `trace` and `axios` are released together, always at the same version.
+The six packages `@flashcatcloud/core`, `rum`, `crash`, `trace`, `axios` and `session-replay` are released together, always at the same version.
 
 1. **Version** — on `main`, through a pull request, set the version in:
    - the `version` of every `flashcat-*/oh-package.json5`, and the `@flashcatcloud/core` / `@flashcatcloud/trace` dependency pins between the packages;
@@ -36,7 +36,7 @@ The five packages `@flashcatcloud/core`, `rum`, `crash`, `trace` and `axios` are
 
    `publish-ohpm.yml` refuses a tag that is not the tip of `publish`, or whose version differs from `flashcat-core/oh-package.json5`. It builds and publishes the tagged commit, so the tag must be the `publish` tip — a tag on the `main` commit would build `main`'s tree and workflow, not what `publish` holds.
 4. **Runner** — the publish job runs on a self-hosted runner labelled `harmony`; it must be online before the tag is pushed.
-5. **Done means installable** — OHPM reviews every published package by hand; until then `ohpm info @flashcatcloud/core@X.Y.Z` fails. A release is complete only when all five packages install at the new version in an empty project and report the new `SDK_VERSION`, not when the workflow turns green.
+5. **Done means installable** — OHPM reviews every published package by hand; until then `ohpm info @flashcatcloud/core@X.Y.Z` fails. A release is complete only when all six packages install at the new version in an empty project and report the new `SDK_VERSION`, not when the workflow turns green.
 
 A manual run (`workflow_dispatch`) is only accepted on `publish`, defaults to a dry run, and needs `confirm_publish=yes` to publish.
 
@@ -61,7 +61,7 @@ Every release publishes the version's `CHANGELOG.md` sections as the GitHub Rele
 - Heading: `## X.Y.Z` (the `Unreleased` section renamed in step 1 of the release).
 - `.github/scripts/extract-release-notes.sh` is shared by all Flashcat SDK repositories. Keep it byte-identical to the other copies.
 
-**SDK packages** (`publish-ohpm.yml`, via `.github/scripts/harmony-release-notes.sh`): `flashcat-core/CHANGELOG.md` must have a section for the version. Each other module (`rum`, `crash`, `trace`, `axios`) is included when its `CHANGELOG.md` has a section for the version and left out when it has none; a section that exists must not be empty. The Release body has one `## @flashcatcloud/<module>` block per included module.
+**SDK packages** (`publish-ohpm.yml`, via `.github/scripts/harmony-release-notes.sh`): `flashcat-core/CHANGELOG.md` must have a section for the version. Each other module (`rum`, `crash`, `trace`, `axios`, `session-replay`) is included when its `CHANGELOG.md` has a section for the version and left out when it has none; a section that exists must not be empty. The Release body has one `## @flashcatcloud/<module>` block per included module.
 
 **hvigor plugin** (`publish-hvigor-plugin.yml`): `hvigor-plugin/CHANGELOG.md` must have a section for the version. Its Release is never marked as the repository's latest release.
 

@@ -26,6 +26,26 @@ export interface UploadContext {
 
 export type UploadContextProvider = () => UploadContext;
 
+/** A batch sent by its feature's own request (Feature.sendBatch). */
+export class FeatureBatchUploader implements BatchUploader {
+  private readonly send: (events: string[]) => Promise<number>;
+
+  constructor(send: (events: string[]) => Promise<number>) {
+    this.send = send;
+  }
+
+  async upload(batch: Batch): Promise<UploadStatus> {
+    try {
+      const code: number = await this.send(batch.data.split('\n').filter((line: string) => line.length > 0));
+      // No answer is a network error: kept for a later attempt.
+      return code === 0 ? UploadStatus.RETRY : DataUploader.statusFor(code);
+    } catch (e) {
+      FlashcatLog.e(`upload: feature request failed: ${e instanceof Error ? e.message : 'error'}`);
+      return UploadStatus.RETRY;
+    }
+  }
+}
+
 const DEFAULT_SOURCE: string = 'harmony';
 
 // Bodies below this size are sent uncompressed: the zlib header/dictionary
@@ -164,7 +184,7 @@ export class DataUploader implements BatchUploader {
     }
   }
 
-  private static statusFor(code: number): UploadStatus {
+  static statusFor(code: number): UploadStatus {
     if (code >= 200 && code < 300) {
       return UploadStatus.SUCCESS;
     }
