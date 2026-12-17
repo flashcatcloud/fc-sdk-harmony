@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- A feature can send its stored batches through its own request, with the
+  core's retries, backoff and deletion; the foreground, background, flush,
+  stop, consent and window signals reach it as they reach RUM. Used by
+  `@flashcatcloud/session-replay`.
+
 ## 0.9.2
 
 - No changes; released together with `@flashcatcloud/crash` 0.9.2.

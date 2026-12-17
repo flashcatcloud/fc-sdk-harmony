@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+
+- The RUM context carries the application id, so `@flashcatcloud/session-replay`
+  files its segments under the current RUM session and view.
+
 ## 0.9.2
 
 - No changes; released together with `@flashcatcloud/crash` 0.9.2.
