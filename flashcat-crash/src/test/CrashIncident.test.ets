@@ -47,7 +47,7 @@ export default function crashIncidentTests(): void {
       const record = (inForeground: boolean | undefined, sampled: boolean | undefined): CrashIncidentRecord | null =>
         CrashIncidentRecord.parse(new CrashIncidentRecord(
           'inc-1', 1000, 'Error', 'boom', 'Error: boom\n    at f (a.ets:1:1)', 'fp-1',
-          JsCrashPolicy.REPORT_THEN_EXIT, '0.9.0', 's-1', 'v-1', 'Home', 'pages/Home', true,
+          JsCrashPolicy.REPORT_THEN_EXIT, '0.9.2', 's-1', 'v-1', 'Home', 'pages/Home', true,
           inForeground, sampled).serialize());
       const background: CrashIncidentRecord | null = record(false, false);
       expect(background?.inForeground).assertEqual(false);
@@ -57,7 +57,7 @@ export default function crashIncidentTests(): void {
       expect(foreground?.sessionSampled).assertEqual(true);
       // Negative controls: unknown stays unknown — not written, read back as undefined, not false.
       const unknown: CrashIncidentRecord = new CrashIncidentRecord(
-        'inc-1', 1000, 'Error', 'boom', 's', 'fp-1', JsCrashPolicy.REPORT_THEN_EXIT, '0.9.0', '', '', '');
+        'inc-1', 1000, 'Error', 'boom', 's', 'fp-1', JsCrashPolicy.REPORT_THEN_EXIT, '0.9.2', '', '', '');
       const serialized: Record<string, Object> = JSON.parse(unknown.serialize()) as Record<string, Object>;
       expect(serialized['in_foreground']).assertUndefined();
       expect(serialized['session_sampled']).assertUndefined();
@@ -76,7 +76,7 @@ export default function crashIncidentTests(): void {
     it('roundTripsViewUrlThroughSerialization', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const record: CrashIncidentRecord = new CrashIncidentRecord(
         'inc-1', 1000, 'Error', 'boom', 'Error: boom\n    at f (a.ets:1:1)', 'fp-1',
-        JsCrashPolicy.REPORT_THEN_EXIT, '0.9.0', 's-1', 'v-1', 'Home', 'pages/Home');
+        JsCrashPolicy.REPORT_THEN_EXIT, '0.9.2', 's-1', 'v-1', 'Home', 'pages/Home');
 
       const parsed: CrashIncidentRecord | null = CrashIncidentRecord.parse(record.serialize());
 
@@ -125,6 +125,44 @@ export default function crashIncidentTests(): void {
       expect(CrashFingerprint.framesOnly('    at onCreate (a.ets:1:1)\nHybridStack:'))
         .assertEqual('    at onCreate (a.ets:1:1)\nHybridStack:');
     });
+
+    it('fingerprintsBothCallbacksOfABusinessErrorAlike',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // onUnhandledException text of a system API's BusinessError: an
+        // "Error code:" line after the message, native frames after the JS ones.
+        const message: string = 'Invalid resource ID: 0. ID not found in loaded hap/hsp packages. Please confirm:\n' +
+          '        1. Whether the resource ID is correct;\n' +
+          '        2. Whether the context used matches the resource.';
+        const jsStack: string = '    at anonymous entry (entry/src/main/ets/pages/Index.ets:199:40)';
+        const unhandled: string = `Error name:Error\nError message:${message}\nError code:9001001\nStacktrace:\n` +
+          `${jsStack}\nHybridStack:\n` +
+          '#00 pc 0000000000413db0 /system/lib64/platformsdk/libark_jsruntime.so(288c26e6d639b21a)\n' +
+          '#01 pc 0000000000069954 /system/lib64/platformsdk/libace_napi.z.so(napi_create_range_error+288)';
+        // onException: the Error object rendered in the labeled shape. It has
+        // no code field and only the JS frames.
+        const exception: string = `Error name:Error\nError message:${message}\nStacktrace:\n${jsStack}`;
+
+        expect(CrashFingerprint.fromText(unhandled)).assertEqual(CrashFingerprint.fromText(exception));
+        const guard: LiveCrashIncidentGuard = new LiveCrashIncidentGuard(2000);
+        guard.remember(CrashFingerprint.fromText(unhandled), 1000, 'unhandled');
+        expect(guard.isDuplicate(CrashFingerprint.fromText(exception), 1002, 'exception')).assertTrue();
+        // The code stays in what is reported; only the fingerprint ignores it.
+        expect(CrashFingerprint.partsFromText(unhandled).message.endsWith('Error code:9001001')).assertTrue();
+      });
+
+    it('fingerprintsAMultiLineMessageWithAnErrorCodeAlike',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const stack: string = '    at load (entry/src/main/ets/pages/Index.ets:12:5)';
+        const unhandled: string =
+          `Error name:BusinessError\nError message:first line\nsecond line\nError code:401\nStacktrace:\n${stack}`;
+        const exception: string = `Error name:BusinessError\nError message:first line\nsecond line\nStacktrace:\n${stack}`;
+
+        expect(CrashFingerprint.fromText(unhandled)).assertEqual(CrashFingerprint.fromText(exception));
+        // Every line of the message still counts: a different second line is a
+        // different fault.
+        const other: string = `Error name:BusinessError\nError message:first line\nother line\nStacktrace:\n${stack}`;
+        expect(CrashFingerprint.fromText(unhandled) === CrashFingerprint.fromText(other)).assertFalse();
+      });
 
     it('changesWhenMessageChanges', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const first: string = CrashFingerprint.fromParts(
@@ -231,7 +269,7 @@ export default function crashIncidentTests(): void {
         'TypeError: boom\n    at run (Index.ets:1:2)',
         'fp-1',
         JsCrashPolicy.REPORT_THEN_EXIT,
-        '0.9.0',
+        '0.9.2',
         'session-1',
         'view-1',
         'Home');
@@ -247,7 +285,7 @@ export default function crashIncidentTests(): void {
         expect(parsed.stack.indexOf('Index.ets')).assertLarger(-1);
         expect(parsed.fingerprint).assertEqual('fp-1');
         expect(parsed.policy).assertEqual(JsCrashPolicy.REPORT_THEN_EXIT);
-        expect(parsed.sdkVersion).assertEqual('0.9.0');
+        expect(parsed.sdkVersion).assertEqual('0.9.2');
         expect(parsed.sessionId).assertEqual('session-1');
         expect(parsed.viewId).assertEqual('view-1');
         expect(parsed.viewName).assertEqual('Home');
