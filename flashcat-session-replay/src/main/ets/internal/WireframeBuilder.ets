@@ -207,7 +207,9 @@ function textOf(type: string, attrs: Record<string, Object>, privacy: TextAndInp
     return '***';
   }
   if (INPUT_TYPES.has(type)) {
-    const value = (attrs['text'] as string) ?? '';
+    // A Search reports what was typed as `value`; TextInput and TextArea as `text`.
+    const typed: Object | undefined = type === 'Search' ? attrs['value'] : attrs['text'];
+    const value: string = typeof typed === 'string' ? typed : '';
     // Passwords, e-mail addresses and phone numbers are what MASK_SENSITIVE_INPUTS hides.
     const inputType = `${attrs['type'] ?? ''}`;
     const isPassword = SENSITIVE_INPUT.test(inputType);

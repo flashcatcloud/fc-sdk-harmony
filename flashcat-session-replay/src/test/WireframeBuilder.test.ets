@@ -252,6 +252,23 @@ export default function wireframeBuilderTests(): void {
       expect(byId(screen, 25)?.text).assertEqual('Card');
     });
 
+    it('readsWhatWasTypedIntoASearch', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tree: string = JSON.stringify({
+        '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1', '$children': [{
+          '$type': 'Column', '$ID': 1, '$rect': '[0.00, 0.00],[400.00,800.00]', '$attrs': {}, '$children': [
+            { '$type': 'Search', '$ID': 2, '$rect': '[0.00, 100.00],[400.00,140.00]',
+              '$attrs': { 'value': 'shoes', 'placeholder': 'Search', 'type': 'SearchType.NORMAL' } },
+            { '$type': 'Search', '$ID': 3, '$rect': '[0.00, 200.00],[400.00,240.00]',
+              '$attrs': { 'value': '', 'placeholder': 'Search', 'type': 'SearchType.NORMAL' } }
+          ]
+        }]
+      });
+      const texts = (privacy: TextAndInputPrivacy): string[] => buildScreen(tree, privacy).wireframes
+        .filter((w: Wireframe) => w.text !== undefined).map((w: Wireframe) => w.text as string);
+      expect(texts(TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).join('|')).assertEqual('shoes|Search');
+      expect(texts(TextAndInputPrivacy.MASK_ALL_INPUTS).join('|')).assertEqual('***|Search');
+    });
+
     it('leavesOutWhatIsOutsideTheWindowAndHidesWithoutAFrame', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const tree: string = JSON.stringify({
         '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1', '$children': [{
