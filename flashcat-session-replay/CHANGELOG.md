@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 - New package. Records the app's screens as wireframes (boxes and texts, no
   screenshots) together with taps on clickable components, and uploads them as
