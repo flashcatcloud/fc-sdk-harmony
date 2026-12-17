@@ -28,7 +28,7 @@ has_section() {
   ' "$1"
 }
 
-for name in core rum crash trace axios; do
+for name in core rum crash trace axios session-replay; do
   changelog="flashcat-${name}/CHANGELOG.md"
   [ -f "$changelog" ] || { echo "::error::$changelog does not exist" >&2; exit 1; }
   if [ "$name" != core ] && ! has_section "$changelog"; then
