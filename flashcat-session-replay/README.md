@@ -22,7 +22,8 @@ them; nothing else needs to be wired.
 - Boxes, texts, switches, check boxes, radios, sliders and progress bars, with
   their colours, corner radii and borders; dialogs, alerts and sheets with their
   cards (a background blur is drawn nearly opaque).
-- Taps. Swipes and scrolls show as the content moving.
+- Taps on components that handle a click (`onClick`); a touch on anything else is not
+  recorded. Swipes and scrolls show as the content moving.
 - Images, icons, canvases, videos and web views as grey placeholders.
 - Not recorded: toasts and other system windows, the keyboard.
 - One window at a time: an app showing several windows at once (split screen
