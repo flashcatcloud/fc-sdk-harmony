@@ -49,6 +49,13 @@ Row() { Text(this.cardNumber) }.id(`${SESSION_REPLAY_HIDDEN}-card`)
 Segments are stored on the device and uploaded by the core with the other
 features' data, so they survive the app being killed or offline and follow the
 tracking consent. A segment is cut every 5 seconds, when the app goes to the
-background and when the view changes. Reading the screen takes a few
-milliseconds on the main thread; after each capture the recorder waits at least
-ten times as long before the next.
+background and when the view changes.
+
+Reading the screen blocks the main thread: on a current phone, about 20–40 ms
+for a screen of some fifty components, longer for larger screens and while the
+screen animates. To keep that out of scrolling and animations, a screen is read
+once it has gone 120 ms without a redraw, and no later than a second after the
+first redraw while it keeps redrawing; after each capture the recorder also waits at least ten times
+as long as the capture took. The replay sample rate (the
+`SessionReplayConfigurationBuilder` argument) limits the cost to the sessions
+it records.

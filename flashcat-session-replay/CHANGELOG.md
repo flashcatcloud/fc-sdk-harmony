@@ -16,3 +16,7 @@
   they survive the app being killed or offline.
 - Swipes are not recorded yet: the system reports gestures to an observer only
   from API 19.
+- A screen is read once it has gone 120 ms without a redraw, and no later than
+  a second after the first redraw while it keeps redrawing, so captures stay
+  out of scrolling and animations. Each read blocks the main thread for about 20–40 ms on a screen
+  of some fifty components.

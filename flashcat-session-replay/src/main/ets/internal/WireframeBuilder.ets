@@ -82,7 +82,7 @@ export const INSPECTOR_FILTERS: string[] = [
   'content', 'label', 'text', 'placeholder', 'type', 'fontColor', 'fontSize', 'fontFamily', 'textAlign', 'clip',
   // Controls that draw themselves from their state rather than from a background.
   'isOn', 'select', 'checked', 'shape', 'selectedColor', 'unselectedColor', 'switchPointColor', 'pointRadius',
-  'radioStyle', 'indicatorType', 'value', 'total', 'color', 'constructor', 'trackThickness', 'trackColor',
+  'radioStyle', 'value', 'total', 'color', 'constructor', 'trackThickness', 'trackColor',
   'blockColor', 'blockSize'
 ];
 

@@ -11,12 +11,34 @@ export interface ScreenSink {
   isRecording(): boolean
 }
 
-// Reading the inspector tree takes a few milliseconds on the main thread; at
-// most this often, however busy the screen is.
+// Reading the inspector tree blocks the main thread for tens of milliseconds on
+// a real device, more while the screen is animating. A screen is read once it
+// has settled: after this long without a redraw.
+export const SETTLE_MS = 120;
+// A screen that keeps redrawing (a long animation, a scroll held in motion) is
+// still read this long after the first redraw not yet read.
+export const MAX_WAIT_MS = 1000;
+// At most this often, however cheap a capture is.
 const CAPTURE_INTERVAL_MS = 100;
 // A capture is followed by at least this many times its own duration without
 // one, so recording never takes more than about a tenth of the main thread.
 const CAPTURE_COST_FACTOR = 10;
+
+/**
+ * How long to wait before reading the screen, 0 to read it now: until it has
+ * gone SETTLE_MS without a redraw (but not past MAX_WAIT_MS since the first
+ * redraw not yet read), and no sooner than gapMs after the last capture. A
+ * clock set back counts as nothing left to wait for.
+ */
+export function captureDelay(now: number, lastDrawMs: number, pendingSinceMs: number,
+  lastCaptureMs: number, gapMs: number): number {
+  const quiet: number = now - lastDrawMs;
+  const waited: number = now - pendingSinceMs;
+  const settling: number = quiet >= 0 && quiet < SETTLE_MS && waited >= 0 && waited < MAX_WAIT_MS
+    ? Math.min(SETTLE_MS - quiet, MAX_WAIT_MS - waited) : 0;
+  const owed: number = Math.min(gapMs, Math.max(0, lastCaptureMs + gapMs - now));
+  return Math.max(settling, owed);
+}
 
 /** The UIContext of an ability's window (what the core reports as a window context). */
 export function uiContextOf(context: Object): Promise<UIContext> {
@@ -31,7 +53,7 @@ export function uiContextOf(context: Object): Promise<UIContext> {
 }
 
 /**
- * Watches one window: after it draws, reads its inspector tree into a screen
+ * Watches one window: once it has settled after drawing, reads its inspector tree into a screen
  * of wireframes; on every click, reports the tap.
  */
 export class WindowRecorder {
@@ -41,6 +63,9 @@ export class WindowRecorder {
   private readonly sink: ScreenSink;
   private timer: number = -1;
   private lastCaptureMs: number = 0;
+  private lastDrawMs: number = 0;
+  // The first redraw since the last capture.
+  private pendingSinceMs: number = 0;
   // The quiet time owed after the last capture.
   private gapMs: number = CAPTURE_INTERVAL_MS;
 
@@ -78,17 +103,29 @@ export class WindowRecorder {
     }
   }
 
-  /** A redraw is coming: read the screen once it has settled, at most every CAPTURE_INTERVAL_MS. */
+  /** A redraw is coming: read the screen once it has settled (see captureDelay). */
   private onDraw = (): void => {
-    if (this.timer !== -1) {
-      return;
+    this.lastDrawMs = Date.now();
+    if (this.timer === -1) {
+      this.pendingSinceMs = this.lastDrawMs;
+      this.wait(SETTLE_MS);
     }
-    // Bounded by the gap, so a clock set back does not hold captures off.
-    const wait: number = Math.min(this.gapMs, Math.max(0, this.lastCaptureMs + this.gapMs - Date.now()));
-    this.timer = setTimeout(() => {
-      this.timer = -1;
+  };
+
+  private wait(delay: number): void {
+    this.timer = setTimeout(this.onTimer, Math.max(delay, 16));
+  }
+
+  // One timer per pending capture: a redraw only moves lastDrawMs, and the timer
+  // waits again for what is left.
+  private onTimer = (): void => {
+    this.timer = -1;
+    const delay: number = captureDelay(Date.now(), this.lastDrawMs, this.pendingSinceMs, this.lastCaptureMs, this.gapMs);
+    if (delay > 0) {
+      this.wait(delay);
+    } else {
       this.capture();
-    }, Math.max(wait, 16));
+    }
   };
 
   /** Whether the window shows in dark mode, which the materials of dialogs and sheets follow. */
@@ -115,7 +152,13 @@ export class WindowRecorder {
         this.lastCaptureMs = started;
         return;
       }
-      this.sink.onScreen(buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy, this.isDark()));
+      const screen: Screen = buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy, this.isDark());
+      // Nothing at all on screen: the window is between two pages. The next page
+      // redraws it, and is read then; a view must not open on an empty screen.
+      // A window that stays empty keeps the last screen read until it draws again.
+      if (screen.wireframes.length > 0) {
+        this.sink.onScreen(screen);
+      }
     } catch (e) {
       FlashcatLog.e(`replay: capture failed: ${e instanceof Error ? e.message : 'error'}`);
     }
