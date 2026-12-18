@@ -5,13 +5,13 @@ Session Replay for HarmonyOS NEXT. Records what is on screen as wireframes
 it back next to the RUM session it belongs to.
 
 ```ts
-import { FlashcatSessionReplay, SessionReplayConfigurationBuilder, TextAndInputPrivacy } from '@flashcatcloud/session-replay';
+import { FlashcatSessionReplay, SessionReplayConfigurationBuilder } from '@flashcatcloud/session-replay';
 
 // After Flashcat.initialize(...) and FlashcatRum.enable(...):
-FlashcatSessionReplay.enable(new SessionReplayConfigurationBuilder(20) // record 20% of RUM sessions
-  .setTextAndInputPrivacy(TextAndInputPrivacy.MASK_SENSITIVE_INPUTS)
-  .build());
+FlashcatSessionReplay.enable(new SessionReplayConfigurationBuilder(20).build()); // record 20% of RUM sessions
 ```
+
+By default every text and input is masked (see [Privacy](#privacy)).
 
 Only sessions RUM keeps are recorded, and every segment is filed under the RUM
 view on screen when it was recorded. Windows are picked up as the SDK learns of
@@ -42,6 +42,17 @@ them; nothing else needs to be wired.
 `setTextAndInputPrivacy` decides how much text is kept: `MASK_ALL` (default)
 replaces every character with `x`, `MASK_ALL_INPUTS` masks what is typed into
 inputs, `MASK_SENSITIVE_INPUTS` masks only password, e-mail and phone inputs.
+
+Keep the default unless the screens you record show nothing private. A looser
+mode records the text on screen as it is:
+
+```ts
+import { FlashcatSessionReplay, SessionReplayConfigurationBuilder, TextAndInputPrivacy } from '@flashcatcloud/session-replay';
+
+FlashcatSessionReplay.enable(new SessionReplayConfigurationBuilder(20)
+  .setTextAndInputPrivacy(TextAndInputPrivacy.MASK_ALL_INPUTS) // page text kept, inputs masked
+  .build());
+```
 
 To leave something out entirely, give it an id that starts with
 `SESSION_REPLAY_HIDDEN`. The replay shows a grey Hidden box in its place and
