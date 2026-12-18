@@ -52,6 +52,23 @@ const SCROLLED: string = JSON.stringify({
   }]
 });
 
+// Nodes ArkUI builds inside a component (here a swiper's two indicator dots and
+// the mark inside one) all carry the id -1.
+const INTERNAL_NODES: string = JSON.stringify({
+  '$type': 'root', 'width': '400', 'height': '800', '$resolution': '1',
+  '$children': [{
+    '$type': 'Swiper', '$ID': 20, '$rect': '[0.00, 0.00],[400.00,200.00]', '$attrs': {},
+    '$children': [
+      { '$type': 'Row', '$ID': 21, '$rect': '[0.00, 0.00],[400.00,200.00]', '$attrs': { 'backgroundColor': '#FF2563EB' } },
+      {
+        '$type': 'Column', '$ID': -1, '$rect': '[150.00, 180.00],[160.00,190.00]', '$attrs': { 'backgroundColor': '#FFFFFFFF' },
+        '$children': [{ '$type': 'Row', '$ID': -1, '$rect': '[152.00, 182.00],[158.00,188.00]', '$attrs': { 'backgroundColor': '#FF000000' } }]
+      },
+      { '$type': 'Column', '$ID': -1, '$rect': '[170.00, 180.00],[180.00,190.00]', '$attrs': { 'backgroundColor': '#FFFFFFFF' } }
+    ]
+  }]
+});
+
 function byId(screen: Screen, id: number): Wireframe | undefined {
   return screen.wireframes.find((w: Wireframe) => w.id === id);
 }
@@ -389,6 +406,16 @@ export default function wireframeBuilderTests(): void {
       expect(track?.height).assertEqual(84);
       expect(byId(screen, 4 * 4 + 2)?.height).assertEqual(21);
       expect(buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).wireframes[0].id).assertEqual(3 * 4);
+    });
+    it('numbersNodesWithoutIdsApart', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const first: Screen = buildScreen(INTERNAL_NODES, TextAndInputPrivacy.MASK_ALL);
+      const ids: number[] = first.wireframes.map((w: Wireframe) => w.id);
+      expect(ids.length).assertEqual(4);
+      expect(new Set<number>(ids).size).assertEqual(ids.length);
+      expect(ids.filter((id: number) => id < 0).length).assertEqual(3);
+      // The same tree numbers them the same way again, so later snapshots diff against this one.
+      const again: Screen = buildScreen(INTERNAL_NODES, TextAndInputPrivacy.MASK_ALL);
+      expect(JSON.stringify(again.wireframes.map((w: Wireframe) => w.id))).assertEqual(JSON.stringify(ids));
     });
   });
 }
