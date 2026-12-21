@@ -138,6 +138,24 @@ const DARK_WINDOW = '#000000ff';
 /** Its id: past every `$ID * IDS_PER_NODE + part`. */
 const WINDOW_ID = 2147483647;
 
+/**
+ * The id a node's wireframes are numbered from. ArkUI gives the nodes it builds
+ * inside a component (a swiper's indicator dots, a video's controls) the id -1,
+ * all of them alike: such a node is numbered instead from where it sits under
+ * the nearest node with an id of its own, so it keeps its number while its
+ * siblings stay as they are. Those numbers are negative, clear of every real id.
+ */
+function nodeIdOf(node: InspectorNode, path: string): number | undefined {
+  if (node.$ID === undefined || node.$ID >= 0) {
+    return node.$ID;
+  }
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < path.length; i++) {
+    hash = Math.imul(hash ^ path.charCodeAt(i), 0x01000193);
+  }
+  return -1 - ((hash >>> 0) & 0x0fffffff);
+}
+
 const SENSITIVE_INPUT = /password|email|phone|one_?time/i;
 
 /** "#AARRGGBB" (ArkUI) -> "#RRGGBBAA" (replay format); undefined when fully transparent. */
@@ -442,7 +460,8 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
   const root = JSON.parse(treeJson) as InspectorNode;
   const density = parseFloat(root.$resolution ?? '1') || 1;
   const out: Wireframe[] = [];
-  const visit = (node: InspectorNode, bounds: Bounds | undefined, typedIn: boolean) => {
+  const visit = (node: InspectorNode, bounds: Bounds | undefined, typedIn: boolean, path: string) => {
+    const nodeId: number | undefined = nodeIdOf(node, path);
     const attrs = node.$attrs ?? {};
     const visibility = `${attrs['visibility'] ?? ''}`;
     const opacity = attrs['opacity'] === undefined ? 1 : Number(attrs['opacity']);
@@ -468,8 +487,8 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
     }
     if (`${attrs['id'] ?? ''}`.startsWith(SESSION_REPLAY_HIDDEN)) {
       // Hidden by the app: a box where it is (when it says where), never anything from inside it.
-      if (!offscreen && frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
-        out.push({ id: node.$ID * IDS_PER_NODE, type: 'placeholder', x: frame[0], y: frame[1], width: frame[2],
+      if (!offscreen && frame && frame[2] > 0 && frame[3] > 0 && nodeId !== undefined) {
+        out.push({ id: nodeId * IDS_PER_NODE, type: 'placeholder', x: frame[0], y: frame[1], width: frame[2],
           height: frame[3], label: 'Hidden', clip });
       }
       return;
@@ -477,8 +496,8 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
     const before = out.length;
     // A control is drawn whole from its own state; its inner parts (a radio's tick image) are not.
     let drawsItself: boolean = false;
-    if (!offscreen && frame && frame[2] > 0 && frame[3] > 0 && node.$ID !== undefined) {
-      const id = node.$ID * IDS_PER_NODE;
+    if (!offscreen && frame && frame[2] > 0 && frame[3] > 0 && nodeId !== undefined) {
+      const id = nodeId * IDS_PER_NODE;
       const background = toRgba(attrs['backgroundColor']) ?? gradientStart(attrs['linearGradient']) ??
         blurSurface(attrs['backgroundBlurStyle'], dark) ??
         (FILLED_SHAPES.has(type) ? toRgba(attrs['fill']) : type === 'Divider' ? toRgba(attrs['color']) : undefined);
@@ -549,9 +568,10 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
       children = children.filter((c: InspectorNode) => c.$type === 'ListItem')
         .concat(children.filter((c: InspectorNode) => c.$type !== 'ListItem'));
     }
-    for (const child of children) {
-      visit(child, childBounds, typedIn || type === 'RichEditor');
-    }
+    const base: string = node.$ID !== undefined && node.$ID >= 0 ? `${node.$ID}` : path;
+    children.forEach((child: InspectorNode, i: number) => {
+      visit(child, childBounds, typedIn || type === 'RichEditor', `${base}/${i}`);
+    });
   };
   const width: number = Math.round(parseFloat(root.width ?? '0') / density);
   const height: number = Math.round(parseFloat(root.height ?? '0') / density);
@@ -561,9 +581,9 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
   if (dark && windowBounds !== undefined) {
     out.push(box(WINDOW_ID, 0, 0, width, height, DARK_WINDOW, 0));
   }
-  for (const child of root.$children ?? []) {
-    visit(child, windowBounds, false);
-  }
+  (root.$children ?? []).forEach((child: InspectorNode, i: number) => {
+    visit(child, windowBounds, false, `/${i}`);
+  });
   return {
     width,
     height,
