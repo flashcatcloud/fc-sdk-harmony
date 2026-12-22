@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.3
+
+- Fixed: an app that loads its first page some time after its window is created
+  (settings read first, a login checked) reported neither its cold or warm
+  launch nor the loading time of that page.
+
 ## 0.9.2
 
 - No changes; released together with `@flashcatcloud/crash` 0.9.2.
