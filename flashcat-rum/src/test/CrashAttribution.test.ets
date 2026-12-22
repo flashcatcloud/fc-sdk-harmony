@@ -152,6 +152,25 @@ export default function crashAttributionTests(): void {
         expect((error['session'] as Record<string, Object>)['id']).assertEqual('session-1');
       });
 
+    it('aReplayedCrashSaysWhetherItsSessionHasAReplay', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
+      (): void => {
+        const recorded: Record<string, Object> = viewEvent(0, 4, {
+          'session': { 'id': 'session-1', 'type': 'user', 'has_replay': true } as Record<string, Object>
+        });
+        const marked: Record<string, Object> =
+          RumFeature.withReplayOf(replayedError(), recorded)['session'] as Record<string, Object>;
+        expect(marked['has_replay']).assertEqual(true);
+        expect(marked['id']).assertEqual('session-1');
+        const others: Record<string, Object> = viewEvent(0, 4, {
+          'session': { 'id': 'session-2', 'type': 'user', 'has_replay': true } as Record<string, Object>
+        });
+        for (const view of [viewEvent(0, 4), others, null]) {
+          const plain: Record<string, Object> =
+            RumFeature.withReplayOf(replayedError(), view)['session'] as Record<string, Object>;
+          expect(plain['has_replay']).assertUndefined();
+        }
+      });
+
     it('mergesTheSessionAttributesUnderTheCrashsOwn', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
       (): void => {
         const snapshot: Record<string, Object> = viewEvent(0, 4, {

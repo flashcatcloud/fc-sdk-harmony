@@ -4,6 +4,8 @@
 
 - The RUM context carries the application id, so `@flashcatcloud/session-replay`
   files its segments under the current RUM session and view.
+- Events of a session recorded by `@flashcatcloud/session-replay` carry
+  `session.has_replay`, so they are listed next to its replay.
 
 ## 0.9.2
 

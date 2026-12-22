@@ -53,10 +53,16 @@ export class SegmentRecorder implements ScreenSink {
   private pending: boolean = false;
   // Between pause() and resume(): the app is in the background or has no window.
   private paused: boolean = false;
+  private readonly onSessionRecorded: (sessionId: string) => void;
+  // The last session a screen was recorded in.
+  private recordedSessionId: string = '';
 
-  constructor(currentView: () => RumView | null, upload: (segment: Segment) => void, now: () => number = Date.now) {
+  /** `onSessionRecorded` is called once per session, when its first screen is recorded. */
+  constructor(currentView: () => RumView | null, upload: (segment: Segment) => void,
+    onSessionRecorded: (sessionId: string) => void, now: () => number = Date.now) {
     this.currentView = currentView;
     this.upload = upload;
+    this.onSessionRecorded = onSessionRecorded;
     this.now = now;
   }
 
@@ -224,6 +230,10 @@ export class SegmentRecorder implements ScreenSink {
   }
 
   private startSegment(screen: Screen, timestamp: number): void {
+    if (this.view !== null && this.view.sessionId !== this.recordedSessionId) {
+      this.recordedSessionId = this.view.sessionId;
+      this.onSessionRecorded(this.recordedSessionId);
+    }
     this.screen = screen;
     this.records = [];
     this.size = 0;
