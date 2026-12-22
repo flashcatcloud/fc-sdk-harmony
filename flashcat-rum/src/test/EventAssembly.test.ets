@@ -4,11 +4,13 @@ import { commonEventManager, power } from '@kit.BasicServicesKit';
 import { i18n } from '@kit.LocalizationKit';
 import { connection } from '@kit.NetworkKit';
 import {
-  ConfigurationBuilder, EventWriter, Flashcat, FlashcatContext, FeatureScope, SdkCore, TrackingConsent
+  ConfigurationBuilder, EventWriter, Flashcat, FlashcatContext, FeatureScope, SdkCore, SESSION_REPLAY_FEATURE_NAME,
+  TrackingConsent
 } from '@flashcatcloud/core';
 import { RumConfiguration, RumConfigurationBuilder } from '../main/ets/RumConfiguration';
 import { DefaultRumMonitor } from '../main/ets/internal/monitor/DefaultRumMonitor';
 import { RumEventMapperHolder } from '../main/ets/internal/RumEventMapperHolder';
+import { RumFeature } from '../main/ets/internal/RumFeature';
 import {
   FeatureOperationFailureReason, RumActionType, RumErrorSource, RumResourceKind, RumResourceMethod
 } from '../main/ets/RumTypes';
@@ -356,6 +358,45 @@ export default function eventAssemblyTests(): void {
           stop(r);
         }
       });
+
+    it('eventsOfARecordedSessionSayItHasAReplay', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = rig();
+      try {
+        r.monitor.startView('home', 'Home');
+        const id: string = sectionOf(r.scope.last(), 'session')['id'] as string;
+        expect(sectionOf(r.scope.last(), 'session')['has_replay']).assertUndefined();
+        r.core.updateFeatureContext(SESSION_REPLAY_FEATURE_NAME, { 'recorded_session_id': id });
+        r.monitor.addAction(RumActionType.TAP, 'a');
+        expect(sectionOf(r.scope.lastOfType('action'), 'session')['has_replay']).assertEqual(true);
+        expect(sectionOf(r.scope.lastOfType('view'), 'session')['has_replay']).assertEqual(true);
+        // The next session is not the recorded one, until Session Replay says so.
+        r.monitor.stopSession();
+        r.monitor.addAction(RumActionType.TAP, 'b');
+        expect(sectionOf(r.scope.lastOfType('action'), 'session')['has_replay']).assertUndefined();
+      } finally {
+        stop(r);
+      }
+    });
+
+    it('theOpenViewIsReportedAgainWhenItsReplayStarts', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = rig();
+      try {
+        const feature: RumFeature = new RumFeature(r.core, new RumConfigurationBuilder('app-1').build());
+        feature.attachMonitor(r.monitor);
+        r.monitor.startView('home', 'Home');
+        const before: number = r.scope.events.length;
+        const first: Record<string, Object> = r.scope.last();
+        r.core.updateFeatureContext(SESSION_REPLAY_FEATURE_NAME,
+          { 'recorded_session_id': sectionOf(first, 'session')['id'] });
+        feature.onReceive({ 'type': 'session_replay_started' });
+        expect(r.scope.events.length).assertEqual(before + 1);
+        const again: Record<string, Object> = r.scope.lastOfType('view');
+        expect(sectionOf(again, 'view')['id']).assertEqual(sectionOf(first, 'view')['id']);
+        expect(sectionOf(again, 'session')['has_replay']).assertEqual(true);
+      } finally {
+        stop(r);
+      }
+    });
 
     it('aRenewedSessionReachesTheVeryNextEvent', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = rig();

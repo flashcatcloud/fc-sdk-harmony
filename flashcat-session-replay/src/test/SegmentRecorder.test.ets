@@ -11,8 +11,9 @@ class Harness {
   view: RumView | null = { applicationId: 'app', sessionId: 's1', viewId: 'v1' };
   time: number = 1000;
   readonly uploaded: Segment[] = [];
+  readonly recorded: string[] = [];
   readonly recorder: SegmentRecorder = new SegmentRecorder(() => this.view, (s: Segment) => this.uploaded.push(s),
-    () => this.time);
+    (sessionId: string) => this.recorded.push(sessionId), () => this.time);
 }
 
 function types(segment: Segment): string {
@@ -45,6 +46,26 @@ export default function segmentRecorderTests(): void {
       expect(tap['pointerEventType']).assertEqual('down');
       expect(tap['x']).assertEqual(5);
       expect(tap['y']).assertEqual(7);
+    });
+
+    it('saysASessionIsRecordedOnlyOnceAScreenOfItIs', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      h.recorder.flush();
+      expect(h.recorded.length).assertEqual(0);
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.flush();
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2' };
+      h.recorder.onScreen(screenOf('#bb'));
+      expect(h.recorded.join()).assertEqual('s1');
+      // Renewed while the app is in the background: nothing of it is recorded until a screen is.
+      h.recorder.pause();
+      h.view = { applicationId: 'app', sessionId: 's2', viewId: 'v3' };
+      h.recorder.flush();
+      h.recorder.onScreen(screenOf('#cc'));
+      expect(h.recorded.join()).assertEqual('s1');
+      h.recorder.resume();
+      h.recorder.onScreen(screenOf('#cc'));
+      expect(h.recorded.join()).assertEqual('s1,s2');
     });
 
     it('nextSegmentReplaysTheCurrentScreen', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {

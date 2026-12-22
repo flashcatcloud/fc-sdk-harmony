@@ -1,6 +1,6 @@
 import { UIContext } from '@kit.ArkUI';
 import {
-  EventWriter, Feature, FeatureEventReceiver, FeatureScope, FlashcatContext, FlashcatLog, SdkCore,
+  EventWriter, Feature, FeatureEventReceiver, FeatureScope, FlashcatContext, FlashcatLog, RUM_FEATURE_NAME, SdkCore,
   SESSION_REPLAY_FEATURE_NAME, TrackingConsent
 } from '@flashcatcloud/core';
 import { SessionReplayConfiguration } from '../SessionReplayConfiguration';
@@ -53,7 +53,15 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.configuration = configuration;
     const sender: ReplayBatchSender = new ReplayBatchSender(core);
     this.sendBatch = (events: string[]): Promise<number> => sender.send(events);
-    this.segments = new SegmentRecorder(() => this.currentView(), (segment: Segment) => this.write(segment));
+    this.segments = new SegmentRecorder(() => this.currentView(), (segment: Segment) => this.write(segment),
+      (sessionId: string) => this.onSessionRecorded(sessionId));
+  }
+
+  /** The first screen of a session is recorded: from now on RUM says its events have a replay. */
+  private onSessionRecorded(sessionId: string): void {
+    this.core.updateFeatureContext(this.name, { 'recorded_session_id': sessionId });
+    // The current view was reported before that.
+    this.core.getFeature(RUM_FEATURE_NAME)?.sendEvent({ 'type': 'session_replay_started' });
   }
 
   /**
