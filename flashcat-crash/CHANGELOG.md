@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.3
+
+- No changes; released together with `@flashcatcloud/rum` 0.9.3.
+
 ## 0.9.2
 
 - An uncaught error that carries a business error code (for example a
