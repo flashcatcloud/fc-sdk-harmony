@@ -27,7 +27,7 @@ them; nothing else needs to be wired.
 - Circles, ellipses, rectangles and dividers in their colour; a gradient
   background as its first colour.
 - Images, icons, canvases, videos and web views as grey placeholders, and so
-  are components that draw themselves (QR codes, ratings, gauges, data panels,
+  are components that draw themselves (loading spinners, QR codes, ratings, gauges, data panels,
   pattern locks, paths, polygons and lines).
 - Approximated: a text keeps its size and colour, not its weight or decoration,
   and a text made of spans takes one colour; rotation, scaling and shadows are

@@ -376,7 +376,7 @@ export default function wireframeBuilderTests(): void {
       expect(byId(screen, 12 * 4)?.type).assertEqual('placeholder');
       expect(byId(screen, 13 * 4)?.shapeStyle?.backgroundColor).assertEqual('#ff0000ff');
       // The recorder asks the inspector only for INSPECTOR_FILTERS: what is read here must be in it.
-      ['src', 'fill', 'radiusWidth', 'linearGradient', 'value', 'label', 'color', 'constructor'].forEach((k: string) => {
+      ['zIndex', 'src', 'fill', 'radiusWidth', 'linearGradient', 'value', 'label', 'color', 'constructor'].forEach((k: string) => {
         expect(INSPECTOR_FILTERS.includes(k)).assertTrue();
       });
       const masked: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL);
@@ -407,6 +407,28 @@ export default function wireframeBuilderTests(): void {
       expect(byId(screen, 4 * 4 + 2)?.height).assertEqual(21);
       expect(buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).wireframes[0].id).assertEqual(3 * 4);
     });
+    it('drawsSiblingsInZIndexOrder', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const text = (content: string, zIndex?: number): Record<string, Object> => {
+        const attrs: Record<string, Object> = { 'content': content };
+        if (zIndex !== undefined) {
+          attrs['zIndex'] = zIndex;
+        }
+        return { '$type': 'Text', '$ID': -1, '$rect': '[0.00, 0.00],[400.00,100.00]', '$attrs': attrs };
+      };
+      const texts = (children: Record<string, Object>[]): Wireframe[] => buildScreen(JSON.stringify({
+        '$type': 'root', 'width': '1000.0', 'height': '2000.0', '$resolution': '1.0',
+        '$children': [{ '$type': 'Stack', '$ID': 1, '$rect': '[0.00, 0.00],[1000.00,2000.00]', '$children': children }]
+      }), TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).wireframes;
+      const drawn: Wireframe[] = texts([text('title', 2), text('content', 0), text('more content'), text('below', -1)]);
+      expect(drawn.map((w: Wireframe) => w.text).join(',')).assertEqual('below,content,more content,title');
+      // Raising a node changes the order, not which node is which.
+      const raised: Wireframe[] = texts([text('title', 2), text('content', 3), text('more content'), text('below', -1)]);
+      expect(raised.map((w: Wireframe) => w.text).join(',')).assertEqual('below,more content,title,content');
+      const idOf = (list: Wireframe[], content: string): number | undefined =>
+        list.find((w: Wireframe) => w.text === content)?.id;
+      expect(idOf(raised, 'content')).assertEqual(idOf(drawn, 'content'));
+    });
+
     it('numbersNodesWithoutIdsApart', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const first: Screen = buildScreen(INTERNAL_NODES, TextAndInputPrivacy.MASK_ALL);
       const ids: number[] = first.wireframes.map((w: Wireframe) => w.id);
