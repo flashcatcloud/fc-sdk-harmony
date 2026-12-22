@@ -10,7 +10,9 @@
   videos and web views are recorded as placeholders.
 - Switches, check boxes, radios, sliders, progress bars, circles, ellipses,
   rectangles, dividers, and the cards of dialogs, alerts and sheets are drawn;
-  components that draw themselves (QR codes, ratings, gauges) are placeholders.
+  components that draw themselves (loading spinners, QR codes, ratings, gauges) are placeholders.
+- Components are drawn in their `zIndex` order, so title bars and tab bars that
+  float over the content stay over it.
 - `SESSION_REPLAY_HIDDEN`: a component whose id starts with it is replayed as a
   Hidden box, with nothing inside it recorded.
 - Segments are stored on the device and uploaded with the SDK's other data, so
