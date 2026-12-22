@@ -106,30 +106,31 @@ class FakeCore implements SdkCore {
   writeSetting(_key: string, _value: string | null): void {}
 }
 
-/** An ability whose main window refuses to be listened to until loadContent(). */
+/** An ability whose main window refuses to be listened to, and has no UIContext, until loadContent(). */
 class LatePage {
   readonly ability: Object;
   private readonly before: number;
+  private loaded: boolean = false;
 
-  constructor(code: number) {
+  constructor() {
     (fakes()['resetFakes'] as () => void)();
     const main: Record<string, Object> = fakeWindow();
-    const getUIContext: Object = main['getUIContext'];
-    main['failWith'] = code;
+    const getUIContext: () => Object = main['getUIContext'] as () => Object;
+    main['failWith'] = 1300002;
     main['getUIContext'] = (): Object => {
-      if (main['failWith'] !== 0) {
-        const e: Error = new Error('Uicontent is nullptr');
-        (e as Object as Record<string, Object>)['code'] = code;
-        throw e;
+      if (!this.loaded) {
+        throw new Error('Uicontent is nullptr');
       }
-      return (getUIContext as () => Object)();
+      return getUIContext();
     };
     this.ability = { 'windowStage': { 'getMainWindowSync': (): Object => main } as Record<string, Object> } as Record<string, Object>;
     this.before = LatePage.listeners().length;
   }
 
-  loadContent(): void {
-    fakeWindow()['failWith'] = 0;
+  /** `failWith`: the error listening to frames still ends in, 0 for none. */
+  loadContent(failWith: number = 0): void {
+    this.loaded = true;
+    fakeWindow()['failWith'] = failWith;
   }
 
   /** Listeners waiting for a page. */
@@ -137,13 +138,16 @@ class LatePage {
     return LatePage.listeners().length - this.before;
   }
 
-  pageEvent(index: number = 1): void {
-    LatePage.listeners().slice(this.before).forEach((c: (info: Object) => void) =>
-      c({ 'state': uiObserver.RouterPageState.ABOUT_TO_APPEAR, 'index': index } as Record<string, Object>));
+  pageEvent(state: uiObserver.RouterPageState = uiObserver.RouterPageState.ABOUT_TO_APPEAR, index: number = 1): void {
+    this.send({ 'state': state, 'index': index } as Record<string, Object>);
   }
 
-  private static listeners(): Array<(info: Object) => void> {
-    return (uiObserver as Object as Record<string, Object>)['routerPageUpdate'] as Array<(info: Object) => void>;
+  send(info: Object | null): void {
+    LatePage.listeners().slice(this.before).forEach((c: (info: Object | null) => void) => c(info));
+  }
+
+  private static listeners(): Array<(info: Object | null) => void> {
+    return (uiObserver as Object as Record<string, Object>)['routerPageUpdate'] as Array<(info: Object | null) => void>;
   }
 }
 
@@ -1068,7 +1072,7 @@ export default function appLaunchTests(): void {
     });
 
     it('api22HooksAWindowWhosePageIsLoadedLaterWhenThePageAppears', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-      const late: LatePage = new LatePage(1300002);
+      const late: LatePage = new LatePage();
       const frames: Array<boolean | null> = [];
       const unhook: (() => void) | null = systemFrameHooks(22)(late.ability, (firstDrawFrame: boolean | null): void => {
         frames.push(firstDrawFrame);
@@ -1090,7 +1094,7 @@ export default function appLaunchTests(): void {
     });
 
     it('api12to21HooksAWindowWhosePageIsLoadedLaterWhenThePageAppears', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-      const late: LatePage = new LatePage(1300002);
+      const late: LatePage = new LatePage();
       const unhook: (() => void) | null = systemFrameHooks(18)(late.ability, (_f: boolean | null): void => {}, (_at: number): void => {});
       await settle();
       const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
@@ -1104,21 +1108,43 @@ export default function appLaunchTests(): void {
       (fakes()['resetFakes'] as () => void)();
     });
 
-    it('aPagePushedOnTheFirstOneIsTooLateToHookALaunch', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-      const late: LatePage = new LatePage(1300002);
-      const unhook: (() => void) | null = systemFrameHooks(18)(late.ability, (_f: boolean | null): void => {}, (_at: number): void => {});
+    it('anyLaterPageEventIsTooLateToHookALaunch', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      // The window has drawn by then: its next draw would pass for the launch's first.
+      const late: Array<(page: LatePage) => void> = [
+        (page: LatePage): void => page.pageEvent(uiObserver.RouterPageState.ON_PAGE_SHOW),
+        (page: LatePage): void => page.pageEvent(uiObserver.RouterPageState.ON_PAGE_HIDE),
+        (page: LatePage): void => page.pageEvent(uiObserver.RouterPageState.ON_BACK_PRESS),
+        (page: LatePage): void => page.pageEvent(uiObserver.RouterPageState.ABOUT_TO_APPEAR, 2),
+        (page: LatePage): void => page.send(null)
+      ];
+      for (const event of late) {
+        const page: LatePage = new LatePage();
+        const unhook: (() => void) | null = systemFrameHooks(18)(page.ability, (_f: boolean | null): void => {}, (_at: number): void => {});
+        await settle();
+        expect(page.waiting()).assertEqual(1);
+        page.loadContent();
+        event(page);
+        expect(page.waiting()).assertEqual(0);
+        page.pageEvent(); // a page that replaces the first one
+        const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
+        expect(callbacksOf(observer, 'willDraw').length).assertEqual(0);
+        (unhook as () => void)();
+      }
+      (fakes()['resetFakes'] as () => void)();
+    });
+
+    it('aMainWindowThatHasItsPageIsNotWaitedFor', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const page: LatePage = new LatePage();
+      page.loadContent(1300002); // the window on top, asked first, has no page: the main one may have drawn
+      const unhook: (() => void) | null = systemFrameHooks(22)(page.ability, (_f: boolean | null): void => {}, (_at: number): void => {});
       await settle();
-      late.loadContent();
-      late.pageEvent(2); // its next draw would pass for the first frame
-      const observer: Record<string, Object> = (UIContext as Object as Record<string, Object>)['observer'] as Record<string, Object>;
-      expect(callbacksOf(observer, 'willDraw').length).assertEqual(0);
+      expect(page.waiting()).assertEqual(0);
       (unhook as () => void)();
-      expect(late.waiting()).assertEqual(0);
       (fakes()['resetFakes'] as () => void)();
     });
 
     it('unhookingStopsWaitingForThePage', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-      const late: LatePage = new LatePage(1300002);
+      const late: LatePage = new LatePage();
       const unhook: (() => void) | null = systemFrameHooks(22)(late.ability, (_f: boolean | null): void => {}, (_at: number): void => {});
       await settle();
       expect(late.waiting() > 0).assertTrue();
@@ -1130,11 +1156,14 @@ export default function appLaunchTests(): void {
       (fakes()['resetFakes'] as () => void)();
     });
 
-    it('aDeviceWithoutFrameMetricsIsNotAskedAgain', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-      const late: LatePage = new LatePage(801);
+    it('aDeviceWithoutFrameMetricsIsAskedOnceMoreAtMost', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const late: LatePage = new LatePage();
       const unhook: (() => void) | null = systemFrameHooks(22)(late.ability, (_f: boolean | null): void => {}, (_at: number): void => {});
       await settle();
+      late.loadContent(801);
+      late.pageEvent();
       expect(late.waiting()).assertEqual(0);
+      expect(callbacksOf(fakeWindow(), 'frameMetricsMeasured').length).assertEqual(0);
       (unhook as () => void)();
       (fakes()['resetFakes'] as () => void)();
     });
