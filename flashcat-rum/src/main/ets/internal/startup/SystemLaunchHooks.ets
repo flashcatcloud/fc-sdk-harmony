@@ -1,4 +1,5 @@
-import { window, UIContext } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { uiObserver, window, UIContext } from '@kit.ArkUI';
 import { process } from '@kit.ArkTS';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { FlashcatLog } from '@flashcatcloud/core';
@@ -46,7 +47,8 @@ export function systemElapsedMs(): number {
  * redraw counts and the system names the window's first frame, and the
  * window's first `willDraw` is passed on as a draw when the window reports no
  * frame metrics (a warm launch's re-created window); on API 12–21 every `willDraw` counts as a
- * frame, scrolling or not, and none is named.
+ * frame, scrolling or not, and none is named. A window whose page is not loaded yet
+ * refuses to be listened to: it is asked again when a page appears, before that page draws.
  */
 // How long a draw waits for the frame metrics of the same window before it counts as
 // a draw of a window that reports none (they come in the same frame when it does).
@@ -82,8 +84,9 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
               drawTimer = -1;
             }
           };
-          const offFrames: () => void = hook<(m: window.FrameMetrics) => void>(
+          const offFrames: () => void = hook<(m: window.FrameMetrics) => void>(context,
             windowOf(context).then((win: window.Window) => new WindowFrameMetrics(win)),
+            (win: window.Window) => new WindowFrameMetrics(win),
             (m: window.FrameMetrics): void => {
               metricsSeen = true;
               cancelDraw();
@@ -96,8 +99,9 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
               }
               onFrame(first);
             });
-          offDraws = hook<() => void>(
+          offDraws = hook<() => void>(context,
             uiContextOf(context).then((ui: UIContext) => new ObserverDraw(ui.getUIObserver())),
+            (win: window.Window) => new ObserverDraw(win.getUIContext().getUIObserver()),
             (): void => {
               if (metricsSeen || drawSeen) {
                 return;
@@ -122,8 +126,9 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
           };
         }
         case FramePath.SCROLL_DRAW:
-          return hook<() => void>(
+          return hook<() => void>(context,
             uiContextOf(context).then((ui: UIContext) => new ObserverDraw(ui.getUIObserver())),
+            (win: window.Window) => new ObserverDraw(win.getUIContext().getUIObserver()),
             (): void => onFrame(null));
         default:
           return null;
@@ -136,28 +141,46 @@ export function systemFrameHooks(apiVersion: number): FrameHookFactory {
   };
 }
 
+// BusinessError code: the device does not report these frames, whatever the page.
+const NOT_SUPPORTED: number = 801;
+// Where a window's first page is in the router's stack, which counts from 1.
+const FIRST_PAGE: number = 1;
+
 /** Subscribe `callback` once the subscription resolves, unless unhooked first.
+ * When that fails, `ofWindow` makes the subscription again, from the ability's
+ * main window, each time a page appears, until one succeeds: a window has
+ * nothing to listen to until the app calls `loadContent`, which may come long
+ * after the window is created. The page event comes before the page's first
+ * frame, so that frame is still seen.
  * Neither the lookup nor the system's `on` or `off` may throw into the host: the
  * unhook also runs inside the system's callbacks and timers. */
-function hook<C>(subscription: Promise<Subscription<C>>, callback: C): () => void {
+function hook<C>(context: Object, subscription: Promise<Subscription<C>>,
+  ofWindow: (win: window.Window) => Subscription<C>, callback: C): () => void {
   let hooked: Subscription<C> | null = null;
   let unhooked: boolean = false;
+  let stopWaiting: () => void = (): void => {};
+  const listen = (s: Subscription<C>): void => {
+    s.on(callback);
+    hooked = s;
+  };
   subscription.then((s: Subscription<C>) => {
-    if (unhooked) {
+    if (!unhooked) {
+      listen(s);
+    }
+  }).catch((e: Object) => {
+    FlashcatLog.d(`rum.launch: frames not hooked (${e instanceof Error ? e.message : 'error'})`);
+    // A UIContext comes from a page: there is none to wait for.
+    if (unhooked || context instanceof UIContext || (e as Record<string, Object>)['code'] === NOT_SUPPORTED) {
       return;
     }
-    try {
-      s.on(callback);
-      hooked = s;
-    } catch (e) {
-      // 801: the device does not report these frames.
-      FlashcatLog.d(`rum.launch: frames not hooked (${e instanceof Error ? e.message : 'error'})`);
-    }
-  }).catch((_e: Object) => {
-    // no window: no frames from this context
+    stopWaiting = whenPageAppears(context as common.UIAbilityContext, (win: window.Window): void => {
+      listen(ofWindow(win));
+      FlashcatLog.d('rum.launch: frames hooked once the page appeared');
+    });
   });
   return (): void => {
     unhooked = true;
+    stopWaiting();
     if (hooked !== null) {
       const s: Subscription<C> = hooked;
       hooked = null;
@@ -169,4 +192,41 @@ function hook<C>(subscription: Promise<Subscription<C>>, callback: C): () => voi
       }
     }
   };
+}
+
+/** Calls `use` with the ability's main window each time a first page appears or is
+ * shown, until it returns without throwing (the page may be another window's, a
+ * consent prompt's for one). A page pushed on top of another is no first page: the
+ * window has drawn by then. Returns how to stop waiting. */
+function whenPageAppears(context: common.UIAbilityContext, use: (win: window.Window) => void): () => void {
+  let waiting: boolean = true;
+  const stop = (): void => {
+    if (!waiting) {
+      return;
+    }
+    waiting = false;
+    try {
+      uiObserver.off('routerPageUpdate', context, onPage);
+    } catch (_e) {
+      // the ability is gone, and its observers with it
+    }
+  };
+  const onPage = (info: uiObserver.RouterPageInfo): void => {
+    if (!waiting || info.index > FIRST_PAGE) {
+      return;
+    }
+    try {
+      use(context.windowStage.getMainWindowSync());
+      stop();
+    } catch (_e) {
+      // still nothing to listen to in the main window: the next page event asks again
+    }
+  };
+  try {
+    uiObserver.on('routerPageUpdate', context, onPage);
+  } catch (e) {
+    waiting = false;
+    FlashcatLog.d(`rum.launch: pages not observed (${e instanceof Error ? e.message : 'error'})`);
+  }
+  return stop;
 }
