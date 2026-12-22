@@ -3,6 +3,7 @@
  * Session Replay wireframes: a flat, back-to-front list of boxes and texts in
  * vp, the same records the Android and iOS SDKs produce.
  */
+import { OverlayLayers } from './OverlayLayers';
 
 /**
  * Give a component an id (`.id()`) that starts with this, and the replay shows
@@ -455,8 +456,10 @@ export interface Screen {
 /**
  * Flattens the inspector tree into wireframes, parents before children (the
  * order they are drawn in). Invisible nodes and their subtrees are skipped.
+ * `overlays` adds the ones the tree leaves out.
  */
-export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark: boolean = false): Screen {
+export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark: boolean = false,
+  overlays?: OverlayLayers): Screen {
   const root = JSON.parse(treeJson) as InspectorNode;
   const density = parseFloat(root.$resolution ?? '1') || 1;
   const out: Wireframe[] = [];
@@ -581,8 +584,17 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
   if (dark && windowBounds !== undefined) {
     out.push(box(WINDOW_ID, 0, 0, width, height, DARK_WINDOW, 0));
   }
-  (root.$children ?? []).forEach((child: InspectorNode, i: number) => {
+  const tops: InspectorNode[] = root.$children ?? [];
+  tops.forEach((child: InspectorNode, i: number) => {
+    const start: number = out.length;
     visit(child, windowBounds, false, `/${i}`);
+    if (overlays !== undefined && i === tops.length - 1 && child.$ID !== undefined) {
+      const top: Wireframe[] = out.splice(start);
+      const covered: Wireframe[] = overlays.below(child.$ID, top, `${width}x${height}`);
+      // A node the app moved out of a covered overlay is drawn where it is now, once.
+      const drawn: Set<number> = new Set([...out, ...top].map((w: Wireframe) => w.id));
+      out.push(...covered.filter((w: Wireframe) => !drawn.has(w.id)), ...top);
+    }
   });
   return {
     width,

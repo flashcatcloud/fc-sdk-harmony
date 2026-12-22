@@ -11,6 +11,9 @@
 - Switches, check boxes, radios, sliders, progress bars, circles, ellipses,
   rectangles, dividers, and the cards of dialogs, alerts and sheets are drawn;
   components that draw themselves (QR codes, ratings, gauges) are placeholders.
+- An overlay covered by another (a dialog opened over a full-screen cover) stays
+  in the replay, drawn as it last was on top: the system describes only the
+  topmost one.
 - `SESSION_REPLAY_HIDDEN`: a component whose id starts with it is replayed as a
   Hidden box, with nothing inside it recorded.
 - Segments are stored on the device and uploaded with the SDK's other data, so
