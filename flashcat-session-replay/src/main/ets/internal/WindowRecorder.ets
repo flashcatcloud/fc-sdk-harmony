@@ -40,16 +40,36 @@ export function captureDelay(now: number, lastDrawMs: number, pendingSinceMs: nu
   return Math.max(settling, owed);
 }
 
-/** The UIContext of an ability's window (what the core reports as a window context). */
-export function uiContextOf(context: Object): Promise<UIContext> {
-  if (context instanceof UIContext) {
-    return Promise.resolve(context);
+// How soon to look again at a window the app has not put a page in yet: twice as long each time, up to the maximum.
+const CONTENT_RETRY_MS = 200;
+const CONTENT_RETRY_MAX_MS = 1000;
+
+/**
+ * The UIContext of an ability's window, once it has one: a window has none until the app calls
+ * loadContent, which may come long after the window is created (settings read first, a login checked).
+ * Null once `wanted` says the window is no longer of interest; throws for a context that has no windows.
+ */
+export async function uiContextOnceLoaded(context: Object, wanted: () => boolean,
+  retryMs: number = CONTENT_RETRY_MS): Promise<UIContext | null> {
+  const stage: window.WindowStage | undefined = (context as common.UIAbilityContext).windowStage;
+  if (stage === undefined || stage === null) {
+    throw new Error('the context has no window stage');
   }
-  try {
-    return window.getLastWindow(context as common.BaseContext).then((win: window.Window) => win.getUIContext());
-  } catch (e) {
-    return Promise.reject(e instanceof Error ? e : new Error('no window'));
+  let delay: number = retryMs;
+  while (wanted()) {
+    try {
+      // Not getLastWindow: that is whatever window is on top, a consent prompt's for one.
+      return stage.getMainWindowSync().getUIContext();
+    } catch (e) {
+      if (delay === retryMs) {
+        FlashcatLog.d(`replay: window not readable yet, looking again: ${e instanceof Error ? e.message : 'error'}`);
+      }
+    }
+    const pause: number = delay;
+    await new Promise<void>((resolve: () => void) => setTimeout(resolve, pause));
+    delay = Math.min(delay * 2, CONTENT_RETRY_MAX_MS);
   }
+  return null;
 }
 
 /**

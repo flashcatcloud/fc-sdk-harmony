@@ -6,7 +6,7 @@ import {
 import { SessionReplayConfiguration } from '../SessionReplayConfiguration';
 import { RumView, Segment, SegmentRecorder } from './SegmentRecorder';
 import { ReplayBatchSender } from './ReplayBatchSender';
-import { uiContextOf, WindowRecorder } from './WindowRecorder';
+import { uiContextOnceLoaded, WindowRecorder } from './WindowRecorder';
 
 // A segment is cut at least this often, so a replay is never far behind the session.
 const FLUSH_INTERVAL_MS = 5000;
@@ -137,16 +137,13 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
       return;
     }
     if (event['type'] === 'window_stage_created') {
-      if (!this.inBackground) {
-        this.segments.resume();
-      }
       this.attach(context);
     } else if (event['type'] === 'window_stage_destroyed') {
       this.windows.get(context)?.stop();
       this.windows.delete(context);
       this.attempts.delete(context);
-      if (this.windows.size === 0) {
-        // No window left: the next segment starts with the next window's own screen.
+      if (Array.from(this.windows.values()).every((recorder: WindowRecorder | null) => recorder === null)) {
+        // No window left to read: the next segment starts with the next window's own screen.
         this.segments.pause();
       } else {
         this.segments.flush();
@@ -162,13 +159,17 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.windows.set(context, null);
     const attempt: number = ++this.attachAttempts;
     this.attempts.set(context, attempt);
-    uiContextOf(context).then((ui: UIContext) => {
-      // Gone, or destroyed and created again while it was looked up: that later attach owns it.
-      if (this.attempts.get(context) !== attempt || this.windows.get(context) !== null) {
+    // Not once it is gone, or destroyed and created again: that later attach owns it.
+    const wanted = (): boolean => this.attempts.get(context) === attempt && this.windows.get(context) === null;
+    uiContextOnceLoaded(context, wanted).then((ui: UIContext | null) => {
+      if (ui === null || !wanted()) {
         return;
       }
       const recorder: WindowRecorder = new WindowRecorder(ui, this.configuration.textAndInputPrivacy, this.segments);
       this.windows.set(context, recorder);
+      if (!this.inBackground) {
+        this.segments.resume();
+      }
       try {
         recorder.start();
       } catch (e) {
