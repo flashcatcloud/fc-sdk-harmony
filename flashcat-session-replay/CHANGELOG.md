@@ -13,6 +13,8 @@
   components that draw themselves (QR codes, ratings, gauges) are placeholders.
 - `SESSION_REPLAY_HIDDEN`: a component whose id starts with it is replayed as a
   Hidden box, with nothing inside it recorded.
+- An app that loads its first page some time after its window is created is
+  recorded from that page on.
 - Segments are stored on the device and uploaded with the SDK's other data, so
   they survive the app being killed or offline.
 - Swipes are not recorded yet: the system reports gestures to an observer only
