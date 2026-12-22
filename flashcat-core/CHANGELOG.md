@@ -7,6 +7,10 @@
   stop, consent and window signals reach it as they reach RUM. Used by
   `@flashcatcloud/session-replay`.
 
+## 0.9.3
+
+- No changes; released together with `@flashcatcloud/rum` 0.9.3.
+
 ## 0.9.2
 
 - No changes; released together with `@flashcatcloud/crash` 0.9.2.

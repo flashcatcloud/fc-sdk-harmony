@@ -6,6 +6,9 @@
   files its segments under the current RUM session and view.
 - Events of a session recorded by `@flashcatcloud/session-replay` carry
   `session.has_replay`, so they are listed next to its replay.
+
+## 0.9.3
+
 - Fixed: an app that loads its first page some time after its window is created
   (settings read first, a login checked) reported neither its cold or warm
   launch nor the loading time of that page.
