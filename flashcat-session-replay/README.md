@@ -32,6 +32,10 @@ them; nothing else needs to be wired.
 - Approximated: a text keeps its size and colour, not its weight or decoration,
   and a text made of spans takes one colour; rotation, scaling and shadows are
   not drawn.
+- An overlay covered by another (a dialog opened over a full-screen cover) is
+  drawn as it last was on top: a change in it shows once it is on top again.
+  One that was covered before it could be read, or while the window was resized,
+  appears then too.
 - Not recorded: toasts and other system windows (the keyboard, the system's
   save-password prompt).
 - One window at a time: an app showing several windows at once (split screen

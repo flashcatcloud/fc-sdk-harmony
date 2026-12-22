@@ -1,6 +1,7 @@
 import { UIContext, UIObserver, window } from '@kit.ArkUI';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { FlashcatLog } from '@flashcatcloud/core';
+import { layersIn, OverlayLayers } from './OverlayLayers';
 import { buildScreen, INSPECTOR_FILTERS, Screen, TextAndInputPrivacy } from './WireframeBuilder';
 
 /** Where a window's screens and taps go. */
@@ -81,6 +82,7 @@ export class WindowRecorder {
   private readonly observer: UIObserver;
   private readonly privacy: TextAndInputPrivacy;
   private readonly sink: ScreenSink;
+  private readonly overlays: OverlayLayers;
   private timer: number = -1;
   private lastCaptureMs: number = 0;
   private lastDrawMs: number = 0;
@@ -94,6 +96,7 @@ export class WindowRecorder {
     this.observer = ui.getUIObserver();
     this.privacy = privacy;
     this.sink = sink;
+    this.overlays = new OverlayLayers(layersIn(ui));
   }
 
   start(): void {
@@ -169,10 +172,12 @@ export class WindowRecorder {
     try {
       if (!this.sink.isRecording()) {
         // Sampled out, between views or refused: reading the screen would only be thrown away.
+        this.overlays.clear();
         this.lastCaptureMs = started;
         return;
       }
-      const screen: Screen = buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy, this.isDark());
+      const screen: Screen = buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy,
+        this.isDark(), this.overlays);
       // Nothing at all on screen: the window is between two pages. The next page
       // redraws it, and is read then; a view must not open on an empty screen.
       // A window that stays empty keeps the last screen read until it draws again.
