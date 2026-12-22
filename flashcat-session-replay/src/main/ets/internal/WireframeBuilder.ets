@@ -80,7 +80,7 @@ export interface InspectorNode {
 // Only these attributes are read; asking for fewer keeps the tree small.
 export const INSPECTOR_FILTERS: string[] = [
   'id', 'backgroundColor', 'backgroundBlurStyle', 'borderRadius', 'borderWidth', 'borderColor', 'opacity', 'visibility',
-  'content', 'label', 'text', 'placeholder', 'type', 'fontColor', 'fontSize', 'fontFamily', 'textAlign', 'clip',
+  'zIndex', 'content', 'label', 'text', 'placeholder', 'type', 'fontColor', 'fontSize', 'fontFamily', 'textAlign', 'clip',
   // Controls that draw themselves from their state rather than from a background.
   'isOn', 'select', 'checked', 'shape', 'selectedColor', 'unselectedColor', 'switchPointColor', 'pointRadius',
   'radioStyle', 'value', 'total', 'color', 'constructor', 'trackThickness', 'trackColor',
@@ -129,7 +129,7 @@ const INPUT_TYPES = new Set<string>(['TextInput', 'TextArea', 'Search']);
 const IMAGE_TYPES = new Set<string>(['Image', 'ImageSpan', 'ImageAnimator', 'XComponent', 'Canvas', 'Video', 'Web',
   'SymbolGlyph',
   // Drawn by the component itself, with nothing inside to read: a box of the right size says something is there.
-  'QRCode', 'Rating', 'PatternLock', 'Gauge', 'DataPanel', 'Path', 'Polygon', 'Polyline', 'Line']);
+  'LoadingProgress', 'QRCode', 'Rating', 'PatternLock', 'Gauge', 'DataPanel', 'Path', 'Polygon', 'Polyline', 'Line']);
 /** Shapes drawn from their fill: what the box is filled with is what shows. */
 const FILLED_SHAPES = new Set<string>(['Circle', 'Ellipse', 'Rect']);
 
@@ -454,6 +454,15 @@ export interface Screen {
 }
 
 /**
+ * The indexes of siblings in the order they are drawn: a higher zIndex comes later, and the tree's order
+ * decides between equals. The system's own title bars and tab bars rely on it to stay over the content.
+ */
+function drawingOrder(siblings: InspectorNode[]): number[] {
+  const zIndexes: number[] = siblings.map((s: InspectorNode) => Number(s.$attrs?.['zIndex'] ?? 0) || 0);
+  return siblings.map((_s: InspectorNode, i: number) => i).sort((a: number, b: number) => zIndexes[a] - zIndexes[b]);
+}
+
+/**
  * Flattens the inspector tree into wireframes, parents before children (the
  * order they are drawn in). Invisible nodes and their subtrees are skipped.
  * `overlays` adds the ones the tree leaves out.
@@ -572,8 +581,8 @@ export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark
         .concat(children.filter((c: InspectorNode) => c.$type !== 'ListItem'));
     }
     const base: string = node.$ID !== undefined && node.$ID >= 0 ? `${node.$ID}` : path;
-    children.forEach((child: InspectorNode, i: number) => {
-      visit(child, childBounds, typedIn || type === 'RichEditor', `${base}/${i}`);
+    drawingOrder(children).forEach((i: number) => {
+      visit(children[i], childBounds, typedIn || type === 'RichEditor', `${base}/${i}`);
     });
   };
   const width: number = Math.round(parseFloat(root.width ?? '0') / density);

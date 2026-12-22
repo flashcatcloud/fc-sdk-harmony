@@ -10,12 +10,16 @@
   videos and web views are recorded as placeholders.
 - Switches, check boxes, radios, sliders, progress bars, circles, ellipses,
   rectangles, dividers, and the cards of dialogs, alerts and sheets are drawn;
-  components that draw themselves (QR codes, ratings, gauges) are placeholders.
+  components that draw themselves (loading spinners, QR codes, ratings, gauges) are placeholders.
+- Components are drawn in their `zIndex` order, so title bars and tab bars that
+  float over the content stay over it.
 - An overlay covered by another (a dialog opened over a full-screen cover) stays
   in the replay, drawn as it last was on top: the system describes only the
   topmost one.
 - `SESSION_REPLAY_HIDDEN`: a component whose id starts with it is replayed as a
   Hidden box, with nothing inside it recorded.
+- An app that loads its first page some time after its window is created is
+  recorded from that page on.
 - Segments are stored on the device and uploaded with the SDK's other data, so
   they survive the app being killed or offline.
 - Swipes are not recorded yet: the system reports gestures to an observer only
