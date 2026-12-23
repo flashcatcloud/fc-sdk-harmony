@@ -34,6 +34,10 @@ const TURN_BUDGET_MS: number = 4;
 // Bounds the memory a host calling faster than the slices drain can pin: at
 // the bound, a slice runs on the caller's turn before the event is queued.
 const MAX_QUEUED_EVENTS: number = 5000;
+// How long an automatic tap waits for the app to report the same tap itself: long
+// enough for a control's onChange, which runs after its click, and short because a
+// process killed meanwhile loses the tap.
+const HELD_TAP_MS: number = 100;
 
 class ActiveActionRecord {
   readonly startMs: number;
@@ -70,6 +74,9 @@ export class DefaultRumMonitor implements RumMonitor {
   private draining: boolean = false;
   // After stop nothing drains the queue any more: events are processed on the caller's turn, as before.
   private stopped: boolean = false;
+  // An automatic tap, built when it happened and not processed yet (see holdTap).
+  private heldTap: RumRawEvent | null = null;
+  private heldTapTimerId: number = -1;
   // Null unless the app opted into remote configuration.
   private readonly remoteConfig: RemoteConfigStore | null;
   private readonly controller: RemoteConfigController | null;
@@ -285,12 +292,49 @@ export class DefaultRumMonitor implements RumMonitor {
     this.emitAction(type, name, 0, attributes);
   }
 
+  /**
+   * Internal: a tap the SDK saw, just before the app's click handler runs. It is
+   * held for a moment: a tap action the app reports meanwhile is this same tap,
+   * under the name the app chose, and replaces it. What the tap must come before
+   * sends it first: a change of view, session, user or consent, and what may be
+   * the last thing the process does (an error, a flush).
+   */
+  holdTap(name: string): void {
+    try {
+      this.releaseHeldTap();
+      this.heldTap = this.actionEvent(RumActionType.TAP, name, 0);
+      this.heldTapTimerId = setTimeout(() => this.releaseHeldTap(), HELD_TAP_MS);
+    } catch (error) {
+      DefaultRumMonitor.logFailure('holdTap', error);
+    }
+  }
+
+  private releaseHeldTap(): void {
+    const tap: RumRawEvent | null = this.takeHeldTap();
+    if (tap !== null) {
+      this.submit(tap);
+    }
+  }
+
+  private takeHeldTap(): RumRawEvent | null {
+    const tap: RumRawEvent | null = this.heldTap;
+    if (tap !== null) {
+      this.heldTap = null;
+      clearTimeout(this.heldTapTimerId);
+      this.heldTapTimerId = -1;
+    }
+    return tap;
+  }
+
   /** Begin a timed action; stopAction emits the ActionEvent with the measured duration. */
   startAction(type: RumActionType, name: string, attributes?: Record<string, Object>): void {
     if (DefaultRumMonitor.calledFromMapper('startAction')) {
       return;
     }
     try {
+      if (type === RumActionType.TAP) {
+        this.takeHeldTap(); // the same tap: stopAction reports it
+      }
       if (this.activeActions.size >= MAX_ACTIVE_ACTIONS) {
         // Evict the oldest abandoned entry (Map preserves insertion order).
         const oldest: IterableIterator<string> = this.activeActions.keys();
@@ -357,16 +401,25 @@ export class DefaultRumMonitor implements RumMonitor {
   private emitAction(type: RumActionType, name: string, durationNs: number,
     attributes?: Record<string, Object>, dateMs?: number): void {
     this.dispatch('addAction', () => {
-      const e: RumRawEvent = this.raw('addAction', attributes);
-      if (dateMs !== undefined) {
-        e.timestampMs = dateMs;
+      const e: RumRawEvent = this.actionEvent(type, name, durationNs, attributes, dateMs);
+      if (type === RumActionType.TAP) {
+        this.takeHeldTap(); // the same tap, seen by the SDK
       }
-      e.name = name;
-      e.actionType = type as string;
-      e.actionId = util.generateRandomUUID(true);
-      e.actionDurationNs = durationNs;
       return e;
     });
+  }
+
+  private actionEvent(type: RumActionType, name: string, durationNs: number,
+    attributes?: Record<string, Object>, dateMs?: number): RumRawEvent {
+    const e: RumRawEvent = this.raw('addAction', attributes);
+    if (dateMs !== undefined) {
+      e.timestampMs = dateMs;
+    }
+    e.name = name;
+    e.actionType = type as string;
+    e.actionId = util.generateRandomUUID(true);
+    e.actionDurationNs = durationNs;
+    return e;
   }
 
   private static actionKey(type: RumActionType, name: string): string {
@@ -594,7 +647,7 @@ export class DefaultRumMonitor implements RumMonitor {
   /** Whether the running session is one kept on error that has not been released yet. */
   isWithholding(): boolean {
     try {
-      this.drainPending();
+      this.drainQueue();
       return this.applicationScope.isWithholding();
     } catch (error) {
       DefaultRumMonitor.logFailure('isWithholding', error);
@@ -607,7 +660,7 @@ export class DefaultRumMonitor implements RumMonitor {
     // released: an id handed out before then could never be looked up.
     let sessionId: string | undefined = undefined;
     try {
-      this.drainPending();
+      this.drainQueue();
       sessionId = this.applicationScope.isWithholding() ? undefined : this.applicationScope.getCurrentSessionId();
     } catch (error) {
       DefaultRumMonitor.logFailure('getCurrentSessionId', error);
@@ -654,6 +707,14 @@ export class DefaultRumMonitor implements RumMonitor {
       this.process(event);
       return;
     }
+    if (kind === 'startView' || kind === 'stopView') {
+      this.releaseHeldTap();
+    }
+    this.submit(event);
+  }
+
+  /** Process the event now if the turn's budget allows, or queue it. */
+  private submit(event: RumRawEvent): void {
     if (this.stopped || (this.queueHead === this.queue.length && this.turnSpentMs < TURN_BUDGET_MS)) {
       const startMs: number = Date.now();
       this.process(event);
@@ -700,11 +761,18 @@ export class DefaultRumMonitor implements RumMonitor {
   }
 
   /**
-   * Process every queued event now, on the caller's turn. Called before
+   * Process every queued event now, the held tap included, on the caller's turn. Called before
    * anything that reads or changes the scope tree outside the queue — a crash,
-   * a flush, a session query — so it sees every event called before it.
+   * a flush, a new session — so it sees every event called before it.
    */
   drainPending(): void {
+    this.releaseHeldTap();
+    this.drainQueue();
+  }
+
+  /** The queue alone. Enough for a question about the session: asked in a click
+   * handler, it must not send the tap before the app has named it. */
+  private drainQueue(): void {
     this.drain(Number.POSITIVE_INFINITY);
   }
 
