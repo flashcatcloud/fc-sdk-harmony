@@ -88,6 +88,8 @@ export class RumSessionScope implements RumScope {
     this.featureScope = this.withheld ?? featureScope;
     this.draw = draw;
     const update: Record<string, Object> = {};
+    // Session Replay files its segments under the application too.
+    update['application.id'] = applicationId;
     update['session.id'] = this.sessionId;
     // An on-error session counts as sampled here: a crash in it is still
     // reported into it (with the last view it wrote), even if nothing it held

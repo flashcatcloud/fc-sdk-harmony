@@ -24,7 +24,7 @@ concurrency:
 # actually handled — the list used to be written out separately in four places
 # and went stale the first time a package was added.
 env:
-  HARMONY_MODULES: "flashcat_core flashcat_rum flashcat_crash flashcat_trace flashcat_axios"
+  HARMONY_MODULES: "flashcat_core flashcat_rum flashcat_crash flashcat_trace flashcat_axios flashcat_session_replay"
 
 jobs:
   # Runs on every trigger, manual runs included, so nothing reaches ohpm without notes.
@@ -179,10 +179,11 @@ jobs:
           node <<'NODE'
           const { execFileSync } = require('node:child_process');
 
-          // The packages the publish step publishes: flashcat_<x> is @flashcatcloud/<x>.
+          // The packages the publish step publishes: module flashcat_<x_y> is built in
+          // flashcat-<x-y>/ and published as @flashcatcloud/<x-y>.
           const packages = process.env.HARMONY_MODULES.trim().split(/\s+/).map((module) => [
-            `${module.replace('_', '-')}/build/default/outputs/default/${module}.har`,
-            `@flashcatcloud/${module.substring('flashcat_'.length)}`,
+            `${module.replaceAll('_', '-')}/build/default/outputs/default/${module}.har`,
+            `@flashcatcloud/${module.substring('flashcat_'.length).replaceAll('_', '-')}`,
           ]);
 
           for (const [har, expectedName] of packages) {
@@ -199,7 +200,7 @@ jobs:
         run: |
           set -euo pipefail
           for module in $HARMONY_MODULES; do
-            ohpm prepublish "${module/_/-}/build/default/outputs/default/${module}.har"
+            ohpm prepublish "${module//_/-}/build/default/outputs/default/${module}.har"
           done
 
       - name: Upload HAR artifacts
@@ -294,7 +295,8 @@ jobs:
             echo "- Actor: ${GITHUB_ACTOR}"
             echo "- Packages:"
             for module in $HARMONY_MODULES; do
-              echo "  - @flashcatcloud/${module#flashcat_}"
+              package="${module#flashcat_}"
+              echo "  - @flashcatcloud/${package//_/-}"
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -336,7 +338,8 @@ jobs:
           fi
           packages=""
           for module in $HARMONY_MODULES; do
-            packages="${packages:+${packages}, }@flashcatcloud/${module#flashcat_}"
+            package="${module#flashcat_}"
+            packages="${packages:+${packages}, }@flashcatcloud/${package//_/-}"
           done
           echo "PACKAGE_LIST=${packages}" >> "$GITHUB_ENV"
 
@@ -384,7 +387,8 @@ jobs:
           fi
           packages=""
           for module in $HARMONY_MODULES; do
-            packages="${packages:+${packages}, }@flashcatcloud/${module#flashcat_}"
+            package="${module#flashcat_}"
+            packages="${packages:+${packages}, }@flashcatcloud/${package//_/-}"
           done
           echo "PACKAGE_LIST=${packages}" >> "$GITHUB_ENV"
 
