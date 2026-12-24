@@ -426,6 +426,10 @@ export class RumFeature implements Feature, FeatureEventReceiver {
       } else {
         this.onNetworkRequestFailed(event);
       }
+    } else if (type === 'session_replay_started') {
+      // Reports the current view again, now that its session has a replay: a page that
+      // does not change, or a crash on it, would not say so otherwise.
+      this.monitor?.keepAlive();
     } else if (type === 'crash_report') {
       this.onCrashReport(event);
     } else if (type === 'crash_mapper_probe') {
@@ -936,9 +940,9 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     if (crashedRunView !== null && viewId.length > 0 &&
       RumFeature.asString(RumFeature.recordValue(crashedRunView['session'])['id']) === sessionId &&
       RumFeature.asString(RumFeature.recordValue(crashedRunView['view'])['id']) === viewId) {
-      return RumFeature.withCrashedRunContext(errorEvent, crashedRunView);
+      return RumFeature.withReplayOf(RumFeature.withCrashedRunContext(errorEvent, crashedRunView), crashedRunView);
     }
-    return errorEvent;
+    return RumFeature.withReplayOf(errorEvent, crashedRunView);
   }
 
   /** Whether the app's mapper keeps the error `probe` would be replayed as. */
@@ -1022,12 +1026,13 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     const applicationId: string = this.configuration.applicationId;
     let delivered: boolean = false;
     scope.withWriteContext((context: FlashcatContext, writer: EventWriter) => {
-      const errorEvent: Record<string, Object> = RumFeature.withCrashedRunContext(RumEventAssembler.error(
+      const errorEvent: Record<string, Object> = RumFeature.withReplayOf(
+        RumFeature.withCrashedRunContext(RumEventAssembler.error(
         context, applicationId, sessionId, viewId, viewName,
         RumFeature.asString(event['message']),
         RumErrorSource.SOURCE as string,
         RumFeature.asString(event['stack']),
-        true, 'unhandled', crashedAtMs, attributes), snapshot);
+        true, 'unhandled', crashedAtMs, attributes), snapshot), snapshot);
       RumFeature.recordValue(errorEvent['error'])['id'] =
         RumFeature.derivedUuid(`${RumFeature.incidentIdentity(event)}#error`);
       const mapped: Record<string, Object> | null = RumEventMapperHolder.apply(errorEvent);
@@ -1111,6 +1116,20 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     }
     out['context'] = context;
     return out;
+  }
+
+  /**
+   * `error` (a replayed crash), marked as having a replay when `view`, the last view of the
+   * run that crashed, says so of the same session. The replaying launch cannot know: it
+   * records a session of its own.
+   */
+  static withReplayOf(error: Record<string, Object>, view: Record<string, Object> | null): Record<string, Object> {
+    const recorded: Record<string, Object> = RumFeature.recordValue(view !== null ? view['session'] : undefined);
+    const session: Record<string, Object> = RumFeature.recordValue(error['session']);
+    if (recorded['has_replay'] === true && recorded['id'] === session['id']) {
+      session['has_replay'] = true;
+    }
+    return error;
   }
 
   /**

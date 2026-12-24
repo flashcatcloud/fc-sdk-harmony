@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.0
+
+- The RUM context carries the application id, so `@flashcatcloud/session-replay`
+  files its segments under the current RUM session and view.
+- Events of a session recorded by `@flashcatcloud/session-replay` carry
+  `session.has_replay`, so they are listed next to its replay.
+
 ## 0.9.4
 
 - `setTrackUserInteractions(true)` records a `tap` action for every tap on a
@@ -26,10 +33,9 @@
 
 ## 0.9.1
 
-- A warm launch (the process kept, the ability re-created) reports its time to
-  initial display on API 22 and above: a re-created window reports no frame
-  metrics, so the launch now ends at that window's first draw. A window that
-  reports frame metrics is timed by them, as before.
+- On API 22 and above, a warm launch (the process kept, the ability re-created)
+  whose re-created window reports no frame metrics is now timed to that window's
+  first draw. A window that reports frame metrics is timed by them, as before.
 - Removed `SdkCore.addUserProperties` from the core; see `@flashcatcloud/core` 0.9.1.
 
 ## 0.9.0

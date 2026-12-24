@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+
+- No changes; released together with `@flashcatcloud/session-replay` 0.10.0.
+
 ## 0.9.4
 
 - No changes; released together with `@flashcatcloud/rum` 0.9.4.

@@ -1,4 +1,6 @@
-import { DeviceInfo, FlashcatContext, NetworkInfo, UserInfo } from '@flashcatcloud/core';
+import {
+  DeviceInfo, FlashcatContext, NetworkInfo, SESSION_REPLAY_FEATURE_NAME, UserInfo
+} from '@flashcatcloud/core';
 import { util } from '@kit.ArkTS';
 import { DrawnConfiguration } from '../remoteconfig/RemoteConfigStore';
 
@@ -92,7 +94,7 @@ export class RumEventAssembler {
     event['date'] = dateMs; // view START time — stable across all updates of this view.id
     event['_dd'] = RumEventAssembler.dd(documentVersion, draw, sampledForError);
     event['application'] = RumEventAssembler.application(applicationId);
-    const session: Record<string, Object> = RumEventAssembler.session(sessionId);
+    const session: Record<string, Object> = RumEventAssembler.session(context, sessionId);
     if (sampledForError) {
       // Kept only because it errored: its detail starts where the withheld
       // buffer reached, so the gap before reads as "not collected", not missing.
@@ -150,7 +152,7 @@ export class RumEventAssembler {
       event['build_id'] = buildId;
     }
     event['application'] = RumEventAssembler.application(applicationId);
-    const session: Record<string, Object> = RumEventAssembler.session(sessionId);
+    const session: Record<string, Object> = RumEventAssembler.session(context, sessionId);
     event['session'] = session;
     if (viewId !== undefined) {
       const view: Record<string, Object> = {};
@@ -264,7 +266,7 @@ export class RumEventAssembler {
     event['date'] = dateMs;
     event['_dd'] = RumEventAssembler.dd(0, draw, sampledForError);
     event['application'] = RumEventAssembler.application(applicationId);
-    event['session'] = RumEventAssembler.session(sessionId);
+    event['session'] = RumEventAssembler.session(context, sessionId);
     if (view !== null) {
       const v: Record<string, Object> = {};
       v['id'] = view.id;
@@ -310,7 +312,7 @@ export class RumEventAssembler {
     event['date'] = dateMs;
     event['_dd'] = RumEventAssembler.dd(0, draw, sampledForError);
     event['application'] = RumEventAssembler.application(applicationId);
-    event['session'] = RumEventAssembler.session(sessionId);
+    event['session'] = RumEventAssembler.session(context, sessionId);
 
     const view: Record<string, Object> = {};
     view['id'] = viewId;
@@ -354,7 +356,7 @@ export class RumEventAssembler {
     event['date'] = dateMs;
     event['_dd'] = RumEventAssembler.dd(0);
     event['application'] = RumEventAssembler.application(applicationId);
-    event['session'] = RumEventAssembler.session(sessionId);
+    event['session'] = RumEventAssembler.session(context, sessionId);
 
     const view: Record<string, Object> = {};
     view['id'] = viewId;
@@ -390,7 +392,7 @@ export class RumEventAssembler {
     event['date'] = dateMs;
     event['_dd'] = RumEventAssembler.dd(0);
     event['application'] = RumEventAssembler.application(applicationId);
-    event['session'] = RumEventAssembler.session(sessionId);
+    event['session'] = RumEventAssembler.session(context, sessionId);
 
     const view: Record<string, Object> = {};
     view['id'] = viewId;
@@ -447,7 +449,7 @@ export class RumEventAssembler {
     }
     event['_dd'] = dd;
     event['application'] = RumEventAssembler.application(applicationId);
-    event['session'] = RumEventAssembler.session(sessionId);
+    event['session'] = RumEventAssembler.session(context, sessionId);
 
     const view: Record<string, Object> = {};
     view['id'] = viewId;
@@ -531,10 +533,14 @@ export class RumEventAssembler {
     return shared.application as Record<string, Object>;
   }
 
-  private static session(sessionId: string): Record<string, Object> {
+  private static session(context: FlashcatContext, sessionId: string): Record<string, Object> {
     const s: Record<string, Object> = {};
     s['id'] = sessionId;
     s['type'] = 'user';
+    // Session Replay says which session it records; an event of an earlier one is not concerned.
+    if (context.featureContext[SESSION_REPLAY_FEATURE_NAME]?.['recorded_session_id'] === sessionId) {
+      s['has_replay'] = true;
+    }
     return s;
   }
 
