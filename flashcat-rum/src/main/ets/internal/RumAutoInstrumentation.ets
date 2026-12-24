@@ -47,10 +47,9 @@ export class RumAutoInstrumentation {
   }
 
   /**
-   * Auto-record a TAP action on the given target. No-op unless RUM is enabled
-   * with `trackUserInteractions(true)`. Wrap a component's `onClick` with this
-   * (or route every click through one shared handler) to get the interaction
-   * timeline without a manual `addAction` per component.
+   * Record a TAP action on the given target. No-op unless RUM is enabled with
+   * `trackUserInteractions(true)`. Replaces the action RumTapTracker recorded
+   * for the same tap: the app's name wins.
    */
   static trackTap(target: string, attributes?: Record<string, Object>): void {
     if (!RumAutoInstrumentation.isTapTrackingEnabled()) {
@@ -59,7 +58,7 @@ export class RumAutoInstrumentation {
     try {
       const name: string = RumAutoInstrumentation.resolveTarget(target);
       GlobalRumMonitor.get().addAction(RumActionType.TAP, name, attributes);
-      FlashcatLog.d(`rum.tap: auto action tap target="${name}"`);
+      FlashcatLog.d(`rum.tap: tap target="${name}"`);
     } catch (e) {
       // The tap path must never throw into the app's click handler.
       FlashcatLog.e(`rum.tap: failed: ${e instanceof Error ? e.message : `${e}`}`);
