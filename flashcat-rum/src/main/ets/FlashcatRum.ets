@@ -7,6 +7,7 @@ import { RumFeature, WindowTracking } from './internal/RumFeature';
 import { DefaultRumMonitor } from './internal/monitor/DefaultRumMonitor';
 import { RumAutoInstrumentation } from './internal/RumAutoInstrumentation';
 import { RumNavigationTracker, NavContext } from './internal/RumNavigationTracker';
+import { RumTapTracker } from './internal/RumTapTracker';
 import { RumEventMapperHolder } from './internal/RumEventMapperHolder';
 import { RemoteConfigStore, RemoteConfigValues } from './internal/remoteconfig/RemoteConfigStore';
 import { RemoteConfigController } from './internal/remoteconfig/RemoteConfigController';
@@ -35,6 +36,8 @@ import { APP_LAUNCH_TTID, APP_LAUNCH_TTFD } from './internal/assembly/RumEventAs
 export class FlashcatRum {
   // The frames of every context passed to startViewTracking; one per enable.
   private static frames: FrameObserver | null = null;
+  // The taps in the same contexts; null unless trackUserInteractions is on.
+  private static taps: RumTapTracker | null = null;
   // The context first handed over for each ability, by that ability's context.
   // `getUIContext()` returns a new object on every call, and everything that
   // tracks a context tells contexts apart by identity: a second one for the
@@ -161,12 +164,17 @@ export class FlashcatRum {
     // and a hooked window reads the frame observer, the launch timer and the
     // navigation flag.
     FlashcatRum.frames = frames;
+    FlashcatRum.taps = configuration.trackUserInteractions
+      ? new RumTapTracker((name: string): void => monitor.holdTap(name)) : null;
     RumNavigationTracker.configureLaunch(launch);
     RumAutoInstrumentation.configure(configuration);
     const windows: WindowTracking = {
       track: (context: Object): void => FlashcatRum.startViewTracking(context as NavContext),
       untrack: (context: Object): void => FlashcatRum.stopViewTracking(context as NavContext),
-      untrackAll: (): void => FlashcatRum.stopViewTracking()
+      untrackAll: (): void => {
+        FlashcatRum.stopViewTracking();
+        FlashcatRum.taps = null; // RUM stopped: a later startViewTracking listens to nothing
+      }
     };
     feature.attachMonitor(monitor, collectors, launch, windows);
     GlobalRumMonitor.register(monitor);
@@ -191,10 +199,12 @@ export class FlashcatRum {
   }
 
   /**
-   * Auto-record a TAP action on `target`. No-op unless RUM is enabled with
-   * `setTrackUserInteractions(true)`. Wrap a component's `onClick` (or one shared
-   * click handler) with this to capture the interaction timeline without a manual
-   * `addAction` per component.
+   * Record a TAP action on `target`. No-op unless RUM is enabled with
+   * `setTrackUserInteractions(true)`, which already records taps on every control
+   * with a click handler. Call this from a click handler to choose the action's
+   * name or add attributes: it replaces the automatic action of that tap when
+   * called within 500 ms of it and before the view, session or user changes. Call it as well for
+   * controls that handle `onTouch` themselves, which the SDK does not see.
    */
   static trackTap(target: string, attributes?: Record<string, Object>): void {
     RumAutoInstrumentation.trackTap(target, attributes);
@@ -208,7 +218,8 @@ export class FlashcatRum {
    * with `setTrackNavigation(true)`. Idempotent per ability: every
    * `getUIContext()` of its windows and the ability's own context count as one.
    * One window per ability is tracked: sub-windows of the same ability share its
-   * host context and are not observed separately.
+   * host context and are not observed separately. Taps are the exception: with
+   * `setTrackUserInteractions(true)` those in its sub-windows are recorded too.
    *
    * The SDK does this itself for every ability's window: when the window
    * stage is created (before its first frame, so launch timing sees it); for
@@ -243,10 +254,13 @@ export class FlashcatRum {
     if (FlashcatRum.frames !== null) {
       FlashcatRum.frames.attach(tracked);
     }
+    if (FlashcatRum.taps !== null) {
+      FlashcatRum.taps.attach(key);
+    }
   }
 
   /**
-   * Stop automatic View tracking. With `context`, detaches only that context's
+   * Stop automatic View and tap tracking. With `context`, detaches only that context's
    * ability; without, detaches all. Not needed when an ability goes away: the
    * SDK lets its window go when the window stage is destroyed. A window
    * detached here is hooked again only when a window stage is next created.
@@ -258,9 +272,15 @@ export class FlashcatRum {
       tracked = FlashcatRum.tracked.get(key) ?? context;
       FlashcatRum.tracked.delete(key);
       RumNavigationTracker.detachContext(tracked);
+      if (FlashcatRum.taps !== null) {
+        FlashcatRum.taps.detach(key);
+      }
     } else {
       FlashcatRum.tracked.clear();
       RumNavigationTracker.detach();
+      if (FlashcatRum.taps !== null) {
+        FlashcatRum.taps.detachAll();
+      }
     }
     if (FlashcatRum.frames !== null) {
       FlashcatRum.frames.detach(tracked);
