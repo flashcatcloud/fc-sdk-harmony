@@ -3,7 +3,7 @@ import { FrameNode } from '@kit.ArkUI';
 const UNKNOWN_TARGET: string = 'unknown_target';
 // Ids the system gives its own controls: `__NavdestinationField__BackButton__Back__`.
 const SYSTEM_ID_PREFIX: string = '__';
-// The controls whose text is a caption the app wrote. Text anywhere else (a list
+// The controls, with the tabs of a TabBar, whose text is a caption the app wrote. Text anywhere else (a list
 // row, a card, a field) may be the user's data and is never read.
 const CAPTIONED_TYPES: string[] = ['Button', 'MenuItem'];
 const MAX_CAPTION_DEPTH: number = 3;
@@ -18,7 +18,8 @@ export function tapTargetName(node: FrameNode | undefined): string {
     return id;
   }
   const type: string = node.getNodeType();
-  const caption: string = CAPTIONED_TYPES.includes(type) ? captionOf(node) : '';
+  const captioned: boolean = CAPTIONED_TYPES.includes(type) || node.getParent()?.getNodeType() === 'TabBar';
+  const caption: string = captioned ? captionOf(node) : '';
   if (caption.length > 0) {
     return caption;
   }

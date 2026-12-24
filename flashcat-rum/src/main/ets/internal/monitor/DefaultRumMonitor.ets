@@ -35,9 +35,10 @@ const TURN_BUDGET_MS: number = 4;
 // the bound, a slice runs on the caller's turn before the event is queued.
 const MAX_QUEUED_EVENTS: number = 5000;
 // How long an automatic tap waits for the app to report the same tap itself: long
-// enough for a control's onChange, which runs after its click, and short because a
-// process killed meanwhile loses the tap.
-const HELD_TAP_MS: number = 100;
+// enough for a control's onChange, which runs after its click (for tabs once they
+// have slid over, some 350 ms), and short because a process killed meanwhile loses
+// the tap.
+const HELD_TAP_MS: number = 500;
 
 class ActiveActionRecord {
   readonly startMs: number;

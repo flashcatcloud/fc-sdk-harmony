@@ -15,7 +15,7 @@ import { RumConfigurationBuilder } from '../main/ets/RumConfiguration';
 import { GlobalRumMonitor } from '../main/ets/RumMonitor';
 import { RumActionType, RumErrorSource } from '../main/ets/RumTypes';
 
-const AFTER_HOLD_MS: number = 160;
+const AFTER_HOLD_MS: number = 560;
 
 type Click = (event: Object, node?: Object) => void;
 
@@ -115,6 +115,7 @@ class FakeNode {
   private readonly attrs: Record<string, Object>;
   private readonly children: FakeNode[];
   reads: number = 0;
+  parentType: string = 'Row';
 
   constructor(type: string, id: string = '', attrs: Record<string, Object> = {}, children: FakeNode[] = []) {
     this.type = type;
@@ -132,6 +133,9 @@ class FakeNode {
   getInspectorInfo(): Object {
     this.reads += 1;
     return { '$attrs': this.attrs } as Record<string, Object>;
+  }
+  getParent(): FakeNode | null {
+    return new FakeNode(this.parentType);
   }
   getChildrenCount(): number {
     return this.children.length;
@@ -224,6 +228,14 @@ export default function tapTrackingTests(): void {
       expect(tapTargetName(undefined)).assertEqual('unknown_target');
     });
 
+    it('tabIsNamedAfterItsCaption', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const tab: FakeNode =
+        new FakeNode('Column', '', { 'label': 'Home' } as Record<string, Object>, [new FakeNode('Image'), text('Home')]);
+      expect(nameOf(tab)).assertEqual('Column');
+      tab.parentType = 'TabBar';
+      expect(nameOf(tab)).assertEqual('Home');
+    });
+
     it('systemIdsAreNoNames', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       expect(nameOf(new FakeNode('BackButton', '__NavdestinationField__BackButton__Back__'))).assertEqual('BackButton');
     });
@@ -295,6 +307,17 @@ export default function tapTrackingTests(): void {
       await wait(AFTER_HOLD_MS);
       monitor.stopAction(RumActionType.TAP, 'pay');
       expect(scope.taps()).assertEqual('pay@Home');
+      monitor.stopKeepAlive();
+    });
+
+    it('stillReplacedOnceTabsHaveSlidOver', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const scope: RecordingScope = new RecordingScope();
+      const monitor: DefaultRumMonitor = monitorOn(scope);
+      monitor.holdTap('Home');
+      await wait(400);
+      monitor.addAction(RumActionType.TAP, 'tab_home');
+      await wait(AFTER_HOLD_MS);
+      expect(scope.taps()).assertEqual('tab_home@Home');
       monitor.stopKeepAlive();
     });
 

@@ -12,13 +12,13 @@
 - `setTrackUserInteractions(true)` records a `tap` action for every tap on a
   control with a click handler, without a call per control, in the main window
   and the sub-windows of each ability. The action is named after the
-  component's `id`, else the caption of a `Button` or `MenuItem`, else the
-  component type; other text on screen and typed text are never read. The
+  component's `id`, else the caption of a `Button`, `MenuItem` or tab, else
+  the component type; other text on screen and typed text are never read. The
   option stays off by default. **An app that already turned it on reports more
   actions after the upgrade**: until now only `trackTap` calls were recorded.
 - `trackTap`, or `addAction` with `RumActionType.TAP`, called from the click
   handler replaces the automatic action of the same tap: existing calls keep
-  their names and are not counted twice. Called more than 100 ms after the tap,
+  their names and are not counted twice. Called more than 500 ms after the tap,
   or after the view has changed, both actions are recorded.
 
 ## 0.9.3

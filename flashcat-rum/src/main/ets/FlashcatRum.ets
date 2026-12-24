@@ -203,7 +203,7 @@ export class FlashcatRum {
    * `setTrackUserInteractions(true)`, which already records taps on every control
    * with a click handler. Call this from a click handler to choose the action's
    * name or add attributes: it replaces the automatic action of that tap when
-   * called within 100 ms of it and before the view, session or user changes. Call it as well for
+   * called within 500 ms of it and before the view, session or user changes. Call it as well for
    * controls that handle `onTouch` themselves, which the SDK does not see.
    */
   static trackTap(target: string, attributes?: Record<string, Object>): void {

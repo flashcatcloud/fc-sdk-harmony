@@ -47,14 +47,14 @@ GlobalRumMonitor.get().startView('home', 'Home');
   the main window and the sub-windows of each ability, dialogs, sheets and
   menus included. Nothing has to be called.
   - The action is named after the component's `id`, else the caption of a
-    `Button` or `MenuItem`, else the component type (`Row`, `Image`, …). Other
+    `Button`, `MenuItem` or tab, else the component type (`Row`, `Image`, …). Other
     text on screen, and anything typed, is never read. Give the controls you
     care about an `.id(...)`. Ids and captions are sent as they are: when one is
     built from personal data (`.id('contact_' + name)`, `Button(phoneNumber)`),
     edit or drop the action in `setEventMapper`.
   - `FlashcatRum.trackTap(name, attributes)` in the click handler (or
     `addAction` with `RumActionType.TAP`) chooses the name: it replaces the
-    automatic action of that tap when called within 100 ms of it and before
+    automatic action of that tap when called within 500 ms of it and before
     the view, session, user or consent changes or an error is reported. Called
     later, both are recorded.
   - Controls that only handle `onTouch` are not seen: call `trackTap` there.
