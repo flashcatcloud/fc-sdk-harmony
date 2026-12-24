@@ -4,6 +4,14 @@ Session Replay for HarmonyOS NEXT. Records what is on screen as wireframes
 (boxes and texts read from the ArkUI inspector tree, no screenshots) and plays
 it back next to the RUM session it belongs to.
 
+## Install
+
+```sh
+ohpm install @flashcatcloud/session-replay
+```
+
+## Usage
+
 ```ts
 import { FlashcatSessionReplay, SessionReplayConfigurationBuilder } from '@flashcatcloud/session-replay';
 
