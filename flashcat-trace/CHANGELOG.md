@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.4
+
+- No changes; released together with `@flashcatcloud/rum` 0.9.4.
+
 ## 0.9.3
 
 - No changes; released together with `@flashcatcloud/rum` 0.9.3.

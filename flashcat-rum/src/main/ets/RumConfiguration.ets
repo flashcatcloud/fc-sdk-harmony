@@ -90,6 +90,14 @@ export class RumConfigurationBuilder {
     return this;
   }
 
+  /**
+   * Record a `tap` action for every tap on a control with a click handler, in
+   * the windows of every ability. Off by default. The action is named after the
+   * component's `id`, else the caption of a button, menu item or tab, else the
+   * component type: no other text on screen, and nothing typed, is read. Ids and
+   * captions are sent as they are, so one built from personal data is too. Name
+   * a tap yourself with `FlashcatRum.trackTap`.
+   */
   setTrackUserInteractions(enabled: boolean): RumConfigurationBuilder {
     this.trackUserInteractions = enabled;
     return this;
