@@ -2,7 +2,7 @@ import { ViewVitals } from './ViewVitals';
 
 /**
  * Something that feeds the open views' vitals while the app is in the
- * foreground: the memory/CPU sampler and the frame observer. Views register
+ * foreground: the memory/CPU sampler, the frame observer and the long task observer. Views register
  * while they are open; the RUM feature drives the foreground and the stop.
  */
 export interface VitalsCollector {
