@@ -175,7 +175,13 @@ export class RumSessionScope implements RumScope {
     // Monotonic: a backdated event (e.g. a timed action stamped at its START
     // time) must never move last-activity backwards — that would make the very
     // next event read as a >15-min gap and force-expire a healthy session.
-    this.lastActivityMs = Math.max(this.lastActivityMs, event.timestampMs);
+    if (event.kind === 'addLongTask') {
+      // The app at work, not the user: it shows the session alive, like a keep-alive, and must not
+      // keep an idle one from expiring.
+      this.lastKeepAliveMs = Math.max(this.lastKeepAliveMs, event.timestampMs);
+    } else {
+      this.lastActivityMs = Math.max(this.lastActivityMs, event.timestampMs);
+    }
 
     if (event.kind === 'startView') {
       // View BOOKKEEPING runs regardless of sampling: an unsampled session must
