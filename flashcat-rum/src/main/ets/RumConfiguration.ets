@@ -266,8 +266,7 @@ export class RumConfigurationBuilder {
    * screen) is not, and neither is anything on API levels below 22, where the
    * system reports no frame durations. Frames are observed only while the app
    * is in the foreground, a view is open and `setVitalsUpdateFrequency` is not
-   * `NEVER`. A long task carries no stack: for the code that blocked, look at
-   * the main-thread jank errors of the same time.
+   * `NEVER`. A long task carries no stack.
    */
   trackLongTasks(thresholdMs: number = DEFAULT_LONG_TASK_THRESHOLD_MS): RumConfigurationBuilder {
     // Untyped callers can pass anything: what is not a positive number turns them off.

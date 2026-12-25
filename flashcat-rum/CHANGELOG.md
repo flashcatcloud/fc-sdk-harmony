@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Main-thread janks are no longer reported as errors, so they no longer count in
+  `view.error.count`; see the `@flashcatcloud/crash` notes. `long_task` events
+  and `view.long_task.count` are unchanged. Upgrade both packages together: with
+  this version, janks sent by an older `@flashcatcloud/crash` count as crashes.
+
 ## 0.10.0
 
 - The RUM context carries the application id, so `@flashcatcloud/session-replay`
