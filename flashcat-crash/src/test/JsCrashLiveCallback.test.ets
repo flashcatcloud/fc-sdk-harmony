@@ -3,7 +3,8 @@ import {
   EventWriter, Feature, FeatureEventReceiver, FeatureScope, FlashcatContext, IntakeTarget, SdkCore,
   TrackingConsent, UserInfo
 } from '@flashcatcloud/core';
-import { CrashConfigurationBuilder, JsCrashPolicy } from '../main/ets/CrashConfiguration';
+import { hiAppEvent } from '@kit.PerformanceAnalysisKit';
+import { CrashConfiguration, CrashConfigurationBuilder, JsCrashPolicy } from '../main/ets/CrashConfiguration';
 import { CrashFeature } from '../main/ets/internal/CrashFeature';
 import { CrashFingerprint, CrashExceptionParts } from '../main/ets/internal/CrashIncident';
 import { FlashcatCrash } from '../main/ets/FlashcatCrash';
@@ -376,5 +377,32 @@ export default function jsCrashLiveCallbackTests(): void {
         }
         expect(threw).assertFalse();
       });
+  });
+
+  describe('CrashWatcher', (): void => {
+    /** The system events a feature with this configuration subscribes to. */
+    const subscribed = (configuration: CrashConfiguration): string => {
+      const watchers = (): Array<hiAppEvent.Watcher> =>
+        (hiAppEvent as Object as Record<string, Object>)['watchers'] as Array<hiAppEvent.Watcher>;
+      const before: number = watchers().length;
+      const feature: CrashFeature = new CrashFeature(new FakeCore(), configuration);
+      feature.onInitialize();
+      const names: string[] = [];
+      for (const watcher of watchers().slice(before)) {
+        for (const filter of watcher.appEventFilters ?? []) {
+          names.push(...(filter.names ?? []));
+        }
+      }
+      feature.onStop();
+      return names.join(',');
+    };
+
+    it('subscribesToCrashesAndFreezesOnly', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      expect(subscribed(new CrashConfigurationBuilder().build())).assertEqual('APP_CRASH,APP_FREEZE');
+      expect(subscribed(new CrashConfigurationBuilder().setTrackAppHangs(false).build())).assertEqual('APP_CRASH');
+      expect(subscribed(new CrashConfigurationBuilder().setTrackCrashes(false).build())).assertEqual('APP_FREEZE');
+      expect(subscribed(new CrashConfigurationBuilder().setTrackCrashes(false).setTrackAppHangs(false).build()))
+        .assertEqual('');
+    });
   });
 }

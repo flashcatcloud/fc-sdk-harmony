@@ -28,7 +28,7 @@ function flagsFor(mode) {
 }
 
 // Call counters, so tests can pin how much file-system work a path does.
-const calls = { rmdirSync: 0, rmdirSyncNotEmpty: 0, openSync: 0, writeSync: 0, readSync: 0, accessSync: 0, listFileSync: 0, statSync: 0, readTextSync: 0, stat: 0, readText: 0, open: 0, write: 0 };
+const calls = { rmdirSync: 0, rmdirSyncNotEmpty: 0, openSync: 0, writeSync: 0, readSync: 0, accessSync: 0, listFileSync: 0, statSync: 0, readTextSync: 0, open: 0, write: 0 };
 
 // Kernel pseudo files (/proc/...): content on read, but a size of 0 — and the
 // device's readTextSync reads only as many bytes as the size says. Tests put
@@ -114,8 +114,6 @@ const fileIo = {
   unlinkSync: (p) => nodeFs.unlinkSync(p),
   listFileSync: (dir) => { calls.listFileSync += 1; return nodeFs.readdirSync(dir); },
   readTextSync: (p) => { calls.readTextSync += 1; return pseudoFiles.has(p) ? '' : nodeFs.readFileSync(p, 'utf8'); },
-  readText: (p) => { calls.readText += 1; return nodeFs.promises.readFile(p, 'utf8'); },
-  stat: (p) => { calls.stat += 1; return nodeFs.promises.stat(p).then((s) => ({ size: s.size, mtimeMs: s.mtimeMs, isDirectory: () => s.isDirectory(), isFile: () => s.isFile() })); },
   statSync: (p) => {
     calls.statSync += 1;
     if (pseudoFiles.has(p)) {
