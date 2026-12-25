@@ -8,9 +8,9 @@
   `CrashConfiguration.trackMainThreadJank`. Code that uses either no longer
   compiles: delete it. A jank is a performance signal, not an error, and its
   stack need not show the code that blocked: the system starts sampling once the
-  slow task has ended. Stalls that delay a frame are still reported as
-  `long_task` events by `@flashcatcloud/rum` (on by default, API 22 and above,
-  in the foreground); other main-thread stalls short of a freeze are not. Error
+  slow task has ended. Slow main-thread work is
+  reported as `long_task` events by `@flashcatcloud/rum`, on by default, while
+  the app is in the foreground and a view is open. Error
   counts go down where janks were counted. Freezes are reported as before. The
   SDK no longer sets the process-wide `MAIN_THREAD_JANK` sampling config, so the
   app's own one is left alone.

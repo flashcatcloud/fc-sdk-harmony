@@ -271,7 +271,7 @@ export class DefaultRumMonitor implements RumMonitor {
     });
   }
 
-  /** Internal: a drawn frame whose UI work took `durationNs`, longer than the long task threshold. */
+  /** Internal: a main-thread task that took `durationNs`, longer than the long task threshold. */
   addLongTask(durationNs: number): void {
     this.dispatch('addLongTask', () => {
       const e: RumRawEvent = this.raw('addLongTask');
