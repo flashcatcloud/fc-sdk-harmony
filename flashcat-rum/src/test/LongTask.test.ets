@@ -194,6 +194,29 @@ export default function longTaskTests(): void {
         expect(longTasks(scope).length).assertEqual(1); // control
       });
 
+    it('aLongTaskDoesNotKeepAnIdleSessionAlive',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const minute: number = 60 * 1000;
+        const sessionsAround: (idleKind: string, actionAfterMin: number) => string[] =
+          (idleKind: string, actionAfterMin: number): string[] => {
+            const app: RumApplicationScope = new RumApplicationScope(new CapturingScope(), new FakeCore(), 'app-1', 100);
+            const start: number = Date.now();
+            app.handleEvent(raw('startView', start, 'home'));
+            const before: string = app.getCurrentSessionId() as string;
+            const idle: RumRawEvent = raw(idleKind, start + 6 * minute, 'tap');
+            idle.longTaskDurationNs = 120 * MS;
+            app.handleEvent(idle);
+            app.handleEvent(raw('addAction', start + actionAfterMin * minute, 'tap'));
+            return [before, app.getCurrentSessionId() as string];
+          };
+        const idle: string[] = sessionsAround('addLongTask', 16);
+        expect(idle[0] === idle[1]).assertFalse();
+        const used: string[] = sessionsAround('addAction', 16); // control: an action does
+        expect(used[0]).assertEqual(used[1]);
+        const short: string[] = sessionsAround('addLongTask', 14); // control: not idle for 15 minutes
+        expect(short[0]).assertEqual(short[1]);
+      });
+
     it('trackLongTasksDefaultsTo100MsAndZeroTurnsItOff',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         expect(new RumConfigurationBuilder('a').build().longTaskThresholdMs).assertEqual(100);
