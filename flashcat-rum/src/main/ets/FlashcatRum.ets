@@ -15,6 +15,7 @@ import { HttpRemoteConfigFetcher, buildConfigUrl } from './internal/remoteconfig
 import { ResourceSampler } from './internal/vitals/ResourceSampler';
 import { systemResourceReaders } from './internal/vitals/SystemResourceReaders';
 import { FrameObserver } from './internal/vitals/FrameObserver';
+import { LongTaskObserver } from './internal/vitals/LongTaskObserver';
 import { systemFrameSources } from './internal/vitals/SystemFrameSources';
 import { VitalsCollectors } from './internal/vitals/VitalsCollector';
 import { VitalsUpdateFrequency, vitalsPeriodMs } from './VitalsUpdateFrequency';
@@ -124,15 +125,16 @@ export class FlashcatRum {
 
     const periodOf: () => number = FlashcatRum.vitalsPeriodOf(configuration, store);
     const apiVersion: number = core.getContext().device.apiVersion;
-    // Long tasks go through the monitor too: the session and view current when the frame was seen.
-    const frames: FrameObserver = new FrameObserver(systemFrameSources(apiVersion), periodOf,
-      configuration.longTaskThresholdMs * 1e6, (durationNs: number): void => {
+    const frames: FrameObserver = new FrameObserver(systemFrameSources(apiVersion), periodOf);
+    // Long tasks go through the monitor too: the session and view current when the task was seen.
+    const longTasks: LongTaskObserver = new LongTaskObserver(configuration.longTaskThresholdMs,
+      (durationNs: number): void => {
         if (monitorRef !== null) {
           monitorRef.addLongTask(durationNs);
         }
       });
     const collectors: VitalsCollectors = new VitalsCollectors([
-      new ResourceSampler(systemResourceReaders(), periodOf), frames]);
+      new ResourceSampler(systemResourceReaders(), periodOf), frames, longTasks]);
     collectorsRef = collectors;
     // What it measures goes through the monitor, so it lands in whatever
     // session and view are current, under their sampling.

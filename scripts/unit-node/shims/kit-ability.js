@@ -3,11 +3,14 @@
 // unhandled rejection) the way the runtime would.
 const lastObservers = {};
 const errorManager = {
-  on: (type, observer) => {
-    lastObservers[type] = observer;
+  // 'loopObserver' takes its threshold before the observer.
+  on: (type, ...args) => {
+    errorManager.calls.push({ call: 'on', type, args });
+    lastObservers[type] = args[args.length - 1];
     return 1;
   },
-  off: () => {},
+  off: (type) => { errorManager.calls.push({ call: 'off', type }); },
+  calls: [],
   lastObservers
 };
 const bundleManager = {

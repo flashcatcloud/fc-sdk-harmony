@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.1
+
+- Removed: the system's main-thread jank reports (`error.category = "Jank"`,
+  `error.type = "MAIN_THREAD_JANK"`), with
+  `CrashConfigurationBuilder.setTrackMainThreadJank()` and
+  `CrashConfiguration.trackMainThreadJank`. Code that uses either no longer
+  compiles: delete it. A jank is a performance signal, not an error, and its
+  stack need not show the code that blocked: the system starts sampling once the
+  slow task has ended. Slow main-thread work is
+  reported as `long_task` events by `@flashcatcloud/rum`, on by default, while
+  the app is in the foreground and a view is open. Error
+  counts go down where janks were counted. Freezes are reported as before. The
+  SDK no longer sets the process-wide `MAIN_THREAD_JANK` sampling config, so the
+  app's own one is left alone.
+
 ## 0.10.0
 
 - No changes; released together with `@flashcatcloud/session-replay` 0.10.0.

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.1
+
+- Main-thread janks are no longer reported as errors, so they no longer count in
+  `view.error.count`; see the `@flashcatcloud/crash` notes. Upgrade both packages together: with
+  this version, janks sent by an older `@flashcatcloud/crash` count as crashes.
+- Long tasks are now the main-thread tasks longer than the threshold, as on
+  Android, instead of the drawn frames whose UI work was. **Expect more
+  `long_task` events after the upgrade**: a slow timer or network callback that
+  delays no frame is reported too, on every supported API level (it was API 22
+  and above), and with `setVitalsUpdateFrequency(NEVER)`. As before, only while
+  the app is in the foreground and a view is open. The event, the 100 ms default
+  and `trackLongTasks` are unchanged.
+- Long tasks now use the process's only `errorManager.on('loopObserver')`: RUM
+  replaces an observer the app or another SDK registered before it, and gets no
+  long tasks once one of theirs replaces it, until the app next returns to the
+  foreground. `trackLongTasks(0)` leaves the observer alone.
+- A session ends after 15 minutes without activity even when the app has long tasks meanwhile. A long
+  task used to count as activity, so the user's next action joined the old session.
+
 ## 0.10.0
 
 - The RUM context carries the application id, so `@flashcatcloud/session-replay`

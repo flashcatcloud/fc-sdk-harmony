@@ -26,7 +26,7 @@ export class RumConfiguration {
   readonly trackActiveDevices: boolean;
   /** How often memory and CPU are sampled for the open view; `NEVER` also stops frame measurement. */
   readonly vitalsUpdateFrequency: VitalsUpdateFrequency;
-  /** A drawn frame whose UI work takes longer than this is a long task; 0 turns them off. Default 100. */
+  /** A main-thread task that takes longer than this is a long task; 0 turns them off. Default 100. */
   readonly longTaskThresholdMs: number;
 
   constructor(
@@ -255,19 +255,20 @@ export class RumConfigurationBuilder {
   }
 
   /**
-   * Report a `long_task` event for every drawn frame whose UI work (input
-   * handling plus layout and measure) takes longer than `thresholdMs`, and count
-   * them on the view (`view.long_task.count`). Same name and default as
-   * Android's `trackLongTasks`: on by default at 100 ms; 0 turns it off.
+   * Report a `long_task` event for every main-thread task that takes longer than
+   * `thresholdMs`, whether or not it delays a frame, and count them on the view
+   * (`view.long_task.count`). Same name and default as Android's
+   * `trackLongTasks`: on by default at 100 ms; 0 turns it off. A long task
+   * carries no stack.
    *
-   * Long tasks come from the frames the SDK already observes, so only a stall
-   * that delays a redraw is seen. Work that blocks the main thread while
-   * nothing needs redrawing (a slow network or timer callback on an idle
-   * screen) is not, and neither is anything on API levels below 22, where the
-   * system reports no frame durations. Frames are observed only while the app
-   * is in the foreground, a view is open and `setVitalsUpdateFrequency` is not
-   * `NEVER`. A long task carries no stack: for the code that blocked, look at
-   * the main-thread jank errors of the same time.
+   * Tasks are observed while the app is in the foreground and a view is open,
+   * whatever `setVitalsUpdateFrequency` says. They come from the system's
+   * `errorManager.on('loopObserver')`, of which a process has only one: whoever
+   * registers last gets the tasks, and `errorManager.off('loopObserver')`
+   * removes it whoever registered it. The SDK registers when RUM starts in the
+   * foreground and again on every return to the foreground, replacing an
+   * observer of the app or another SDK. When one of theirs replaces the SDK's,
+   * long tasks stop until the next return to the foreground.
    */
   trackLongTasks(thresholdMs: number = DEFAULT_LONG_TASK_THRESHOLD_MS): RumConfigurationBuilder {
     // Untyped callers can pass anything: what is not a positive number turns them off.
