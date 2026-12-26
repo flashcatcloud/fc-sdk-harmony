@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1
+
+- No changes; released together with `@flashcatcloud/rum` 0.10.1.
+
 ## 0.10.0
 
 - A feature can send its stored batches through its own request, with the

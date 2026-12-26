@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1
 
 - Removed: the system's main-thread jank reports (`error.category = "Jank"`,
   `error.type = "MAIN_THREAD_JANK"`), with

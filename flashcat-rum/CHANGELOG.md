@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1
 
 - Main-thread janks are no longer reported as errors, so they no longer count in
   `view.error.count`; see the `@flashcatcloud/crash` notes. Upgrade both packages together: with
@@ -16,6 +16,8 @@
   replaces an observer the app or another SDK registered before it, and gets no
   long tasks once one of theirs replaces it, until the app next returns to the
   foreground. `trackLongTasks(0)` leaves the observer alone.
+- A session ends after 15 minutes without activity even when the app has long tasks meanwhile. A long
+  task used to count as activity, so the user's next action joined the old session.
 
 ## 0.10.0
 
