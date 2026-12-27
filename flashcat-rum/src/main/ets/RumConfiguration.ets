@@ -230,7 +230,8 @@ export class RumConfigurationBuilder {
    * first error (one the event mapper keeps) stores that minute, and the
    * session is recorded from there on. A session kept by `setSessionOnError` is
    * covered too, its replay leaving with its events. A session that ends
-   * without an error uploads no replay, unless `setForcedSession` released it. What is held is lost when the process
+   * without an error uploads no replay, unless `setForcedSession` released
+   * one that `setSessionOnError` was holding. What is held is lost when the process
    * is killed before the error is seen: a native crash or a freeze has no
    * replay unless the session errored earlier. An uncaught ArkTS exception has.
    *
