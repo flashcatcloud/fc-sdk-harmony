@@ -100,7 +100,7 @@ export class DefaultRumMonitor implements RumMonitor {
       featureScope, core, configuration.applicationId, configuration.sessionSampleRate,
       remoteConfig, configuration.beforeSampling,
       controller === null ? null : (): void => controller.onSessionStarted(),
-      configuration.sessionOnError, collector);
+      configuration.sessionOnError, collector, configuration.sessionReplayOnError);
     this.startKeepAlive();
   }
 
@@ -645,13 +645,13 @@ export class DefaultRumMonitor implements RumMonitor {
     this.globalsRecord = null;
   }
 
-  /** Whether the running session is one kept on error that has not been released yet. */
-  isWithholding(): boolean {
+  /** Whether an error decides what is kept of the running session: its events, or its replay. */
+  awaitsError(): boolean {
     try {
       this.drainQueue();
-      return this.applicationScope.isWithholding();
+      return this.applicationScope.awaitsError();
     } catch (error) {
-      DefaultRumMonitor.logFailure('isWithholding', error);
+      DefaultRumMonitor.logFailure('awaitsError', error);
       return false;
     }
   }

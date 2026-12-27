@@ -437,11 +437,11 @@ export class RumFeature implements Feature, FeatureEventReceiver {
       // incident and asks whether the app's mapper keeps the error the next
       // launch will replay from it. `event` is that very replay event, so both
       // verdicts are on one and the same event. The answer only matters to a
-      // session that withholds its events — counting the crash and releasing
+      // session that holds its events or its replay — counting the crash and releasing
       // the held minute happen in this process — so no other session asks the
       // mapper now: for them it runs once, at the replay, as it always has.
       const m: DefaultRumMonitor | null = this.monitor;
-      event['kept'] = m === null || !m.isWithholding() || this.keepsReplayedCrash(event);
+      event['kept'] = m === null || !m.awaitsError() || this.keepsReplayedCrash(event);
     } else if (type === 'js_crash_policy') {
       const policy: string = RumFeature.asString(event['policy']);
       this.activeJsCrashPolicy = policy.length > 0 ? policy : null;

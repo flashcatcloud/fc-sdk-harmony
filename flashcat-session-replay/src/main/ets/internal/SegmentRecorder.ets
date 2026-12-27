@@ -18,6 +18,8 @@ export interface RumView {
   applicationId: string
   sessionId: string
   viewId: string
+  /** Its session is recorded only for the error it may report, not drawn by the replay sample rate. */
+  onError: boolean
 }
 
 /** One uploadable segment: its records and what they belong to. */
@@ -41,7 +43,7 @@ export interface Segment {
  */
 export class SegmentRecorder implements ScreenSink {
   private readonly currentView: () => RumView | null;
-  private readonly upload: (segment: Segment) => void;
+  private readonly upload: (segment: Segment, onError: boolean) => void;
   private readonly now: () => number;
   private view: RumView | null = null;
   private screen: Screen | null = null;
@@ -53,13 +55,13 @@ export class SegmentRecorder implements ScreenSink {
   private pending: boolean = false;
   // Between pause() and resume(): the app is in the background or has no window.
   private paused: boolean = false;
-  private readonly onSessionRecorded: (sessionId: string) => void;
+  private readonly onSessionRecorded: (view: RumView) => void;
   // The last session a screen was recorded in.
   private recordedSessionId: string = '';
 
   /** `onSessionRecorded` is called once per session, when its first screen is recorded. */
-  constructor(currentView: () => RumView | null, upload: (segment: Segment) => void,
-    onSessionRecorded: (sessionId: string) => void, now: () => number = Date.now) {
+  constructor(currentView: () => RumView | null, upload: (segment: Segment, onError: boolean) => void,
+    onSessionRecorded: (view: RumView) => void, now: () => number = Date.now) {
     this.currentView = currentView;
     this.upload = upload;
     this.onSessionRecorded = onSessionRecorded;
@@ -150,9 +152,11 @@ export class SegmentRecorder implements ScreenSink {
 
   /**
    * Forgets what is held and not handed over yet (consent revoked, data cleared).
-   * The view goes on, and so does its segment numbering.
+   * The view goes on, and so does its segment numbering; its session is announced
+   * again with its next screen.
    */
   discard(): void {
+    this.recordedSessionId = '';
     this.screen = null;
     this.records = [];
     this.size = 0;
@@ -209,7 +213,7 @@ export class SegmentRecorder implements ScreenSink {
       has_full_snapshot: true,
       source: 'harmony',
       records: records
-    });
+    }, this.view.onError);
     this.indexInView++;
     if (next !== null) {
       this.startSegment(next, this.now());
@@ -232,7 +236,7 @@ export class SegmentRecorder implements ScreenSink {
   private startSegment(screen: Screen, timestamp: number): void {
     if (this.view !== null && this.view.sessionId !== this.recordedSessionId) {
       this.recordedSessionId = this.view.sessionId;
-      this.onSessionRecorded(this.recordedSessionId);
+      this.onSessionRecorded(this.view);
     }
     this.screen = screen;
     this.records = [];

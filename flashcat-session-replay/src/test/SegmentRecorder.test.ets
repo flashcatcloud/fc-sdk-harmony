@@ -8,12 +8,12 @@ function screenOf(color: string): Screen {
 }
 
 class Harness {
-  view: RumView | null = { applicationId: 'app', sessionId: 's1', viewId: 'v1' };
+  view: RumView | null = { applicationId: 'app', sessionId: 's1', viewId: 'v1', onError: false };
   time: number = 1000;
   readonly uploaded: Segment[] = [];
   readonly recorded: string[] = [];
   readonly recorder: SegmentRecorder = new SegmentRecorder(() => this.view, (s: Segment) => this.uploaded.push(s),
-    (sessionId: string) => this.recorded.push(sessionId), () => this.time);
+    (view: RumView) => this.recorded.push(view.sessionId), () => this.time);
 }
 
 function types(segment: Segment): string {
@@ -54,12 +54,12 @@ export default function segmentRecorderTests(): void {
       expect(h.recorded.length).assertEqual(0);
       h.recorder.onScreen(screenOf('#aa'));
       h.recorder.flush();
-      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2' };
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2', onError: false };
       h.recorder.onScreen(screenOf('#bb'));
       expect(h.recorded.join()).assertEqual('s1');
       // Renewed while the app is in the background: nothing of it is recorded until a screen is.
       h.recorder.pause();
-      h.view = { applicationId: 'app', sessionId: 's2', viewId: 'v3' };
+      h.view = { applicationId: 'app', sessionId: 's2', viewId: 'v3', onError: false };
       h.recorder.flush();
       h.recorder.onScreen(screenOf('#cc'));
       expect(h.recorded.join()).assertEqual('s1');
@@ -86,7 +86,7 @@ export default function segmentRecorderTests(): void {
     it('cutsTheSegmentWhenTheViewChanges', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const h: Harness = new Harness();
       h.recorder.onScreen(screenOf('#aa'));
-      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2' };
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2', onError: false };
       h.recorder.onScreen(screenOf('#aa'));
       h.recorder.flush();
       expect(h.uploaded.length).assertEqual(2);
@@ -98,7 +98,7 @@ export default function segmentRecorderTests(): void {
     it('followsAViewChangeWithoutARedraw', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const h: Harness = new Harness();
       h.recorder.onScreen(screenOf('#aa'));
-      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2' };
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2', onError: false };
       // Nothing of the new view is shown before its own first capture: not the old page.
       h.recorder.onTap(1, 1);
       h.recorder.flush();
@@ -226,7 +226,7 @@ export default function segmentRecorderTests(): void {
       // Consent refused, then granted again on the same view.
       h.view = null;
       h.recorder.flush();
-      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v1' };
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v1', onError: false };
       h.recorder.onScreen(screenOf('#bb'));
       h.recorder.flush();
       expect(h.uploaded.length).assertEqual(2);

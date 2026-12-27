@@ -21,6 +21,20 @@ FlashcatSessionReplay.enable(new SessionReplayConfigurationBuilder(20).build());
 
 By default every text and input is masked (see [Privacy](#privacy)).
 
+To keep the replays of errors, whatever that rate, turn on RUM's
+`setSessionReplayOnError`:
+
+```ts
+FlashcatRum.enable(new RumConfigurationBuilder(applicationId).setSessionReplayOnError(true).build());
+FlashcatSessionReplay.enable(new SessionReplayConfigurationBuilder(0).build()); // replays of errors only
+```
+
+A session the replay rate did not draw then keeps the last minute of its replay
+in memory. Its first error stores that minute, and the session is recorded from
+there on; a session that ends without an error uploads no replay. What is held
+is lost when the process is killed first: a native crash or a freeze has no
+replay unless the session errored earlier.
+
 Only sessions RUM keeps are recorded, and every segment is filed under the RUM
 view on screen when it was recorded. Windows are picked up as the SDK learns of
 them; nothing else needs to be wired.
@@ -90,4 +104,5 @@ once it has gone 120 ms without a redraw, and no later than a second after the
 first redraw while it keeps redrawing; after each capture the recorder also waits at least ten times
 as long as the capture took. The replay sample rate (the
 `SessionReplayConfigurationBuilder` argument) limits the cost to the sessions
-it records.
+it records; with `setSessionReplayOnError(true)` every session RUM keeps pays it,
+and holds up to about 2 MB in memory.

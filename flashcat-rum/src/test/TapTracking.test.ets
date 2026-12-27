@@ -292,7 +292,7 @@ export default function tapTrackingTests(): void {
       const monitor: DefaultRumMonitor = monitorOn(scope);
       monitor.holdTap('Button');
       monitor.getCurrentSessionId((_id: string | undefined): void => {});
-      monitor.isWithholding();
+      monitor.awaitsError();
       monitor.addAction(RumActionType.TAP, 'login');
       await wait(AFTER_HOLD_MS);
       expect(scope.taps()).assertEqual('login@Home');
