@@ -12,14 +12,14 @@ export type NavContext = common.UIAbilityContext | UIContext;
 /** The listeners of one tracked context. */
 interface Attached {
   onPage: (info: uiObserver.RouterPageInfo) => void
-  onDestination: (info: uiObserver.NavDestinationSwitchInfo) => void
+  onNavigated: (info: uiObserver.NavDestinationSwitchInfo) => void
 }
 
 /**
  * Automatic views for `router` pages and `Navigation` destinations, so an app
  * using either needs no manual `startView`/`stopView`. Reads the UI observer's
- * `routerPageUpdate` and `navDestinationSwitch`; which view that makes is
- * PageViews' business.
+ * `routerPageUpdate`, `navDestinationUpdate` and `navDestinationSwitch`; which
+ * view that makes is PageViews' business.
  *
  * - A page: key = its `pageId`, name = its `name` (else the last path segment),
  *   `view.url` = its path.
@@ -58,18 +58,23 @@ export class RumNavigationTracker {
       FlashcatLog.d('rum.nav: observer already attached to this context — ignoring');
       return; // idempotent per context
     }
-    const views: PageViews = new PageViews(RumNavigationTracker.sink);
     const listeners: Attached = {
       onPage: (info: uiObserver.RouterPageInfo): void =>
-        RumNavigationTracker.guarded((): void => RumNavigationTracker.onPage(views, info)),
-      onDestination: (info: uiObserver.NavDestinationSwitchInfo): void =>
-        RumNavigationTracker.guarded((): void => RumNavigationTracker.onDestination(views, info))
+        RumNavigationTracker.guarded((): void => RumNavigationTracker.onPage(info)),
+      onNavigated: (info: uiObserver.NavDestinationSwitchInfo): void =>
+        RumNavigationTracker.guarded((): void => RumNavigationTracker.onNavigated(info))
     };
-    RumNavigationTracker.attached.set(context, listeners);
-    // Each on its own: one the system refuses must not cost the other.
-    RumNavigationTracker.guarded((): void => uiObserver.on('routerPageUpdate', context, listeners.onPage));
-    RumNavigationTracker.guarded((): void => uiObserver.on('navDestinationSwitch', context, listeners.onDestination));
-    FlashcatLog.d(`rum.nav: observers attached (contexts=${RumNavigationTracker.attached.size})`);
+    try {
+      uiObserver.on('routerPageUpdate', context, listeners.onPage);
+      uiObserver.on('navDestinationSwitch', context, listeners.onNavigated);
+      if (RumNavigationTracker.attached.size === 0) {
+        uiObserver.on('navDestinationUpdate', RumNavigationTracker.onDestinationUpdate);
+      }
+      RumNavigationTracker.attached.set(context, listeners);
+      FlashcatLog.d(`rum.nav: observers attached (contexts=${RumNavigationTracker.attached.size})`);
+    } catch (e) {
+      FlashcatLog.e(`rum.nav: observer attach failed: ${e instanceof Error ? e.message : `${e}`}`);
+    }
   }
 
   /** Detach all observers. Called on SDK stop so they don't leak across re-enable. */
@@ -77,6 +82,7 @@ export class RumNavigationTracker {
     for (const context of Array.from(RumNavigationTracker.attached.keys())) {
       RumNavigationTracker.release(context);
     }
+    RumNavigationTracker.views = new PageViews(RumNavigationTracker.sink);
     // Launch timing stays: a later startViewTracking hands it contexts again.
     if (RumNavigationTracker.launch !== null) {
       RumNavigationTracker.launch.detachAllContexts();
@@ -97,16 +103,23 @@ export class RumNavigationTracker {
       return;
     }
     RumNavigationTracker.attached.delete(context);
-    // Either throws once the context is torn down, its observers with it.
-    RumNavigationTracker.guarded((): void => uiObserver.off('routerPageUpdate', context, listeners.onPage));
-    RumNavigationTracker.guarded((): void => uiObserver.off('navDestinationSwitch', context, listeners.onDestination));
+    try {
+      uiObserver.off('routerPageUpdate', context, listeners.onPage);
+      uiObserver.off('navDestinationSwitch', context, listeners.onNavigated);
+    } catch (_e) {
+      // the context may already be torn down (ability destroyed) — the
+      // observers die with it; dropping the map entry is what matters.
+    }
+    if (RumNavigationTracker.attached.size === 0) {
+      uiObserver.off('navDestinationUpdate', RumNavigationTracker.onDestinationUpdate);
+    }
   }
 
   private static guarded(work: () => void): void {
     try {
       work();
     } catch (e) {
-      FlashcatLog.d(`rum.nav: ${e instanceof Error ? e.message : 'error'}`);
+      FlashcatLog.e(`rum.nav: callback failed: ${e instanceof Error ? e.message : `${e}`}`);
     }
   }
 
@@ -128,37 +141,43 @@ export class RumNavigationTracker {
     }
   };
 
-  private static onPage(views: PageViews, info: uiObserver.RouterPageInfo): void {
+  private static views: PageViews = new PageViews(RumNavigationTracker.sink);
+
+  private static onPage(info: uiObserver.RouterPageInfo): void {
     const key: string = RumNavigationTracker.viewKey(info);
     if (info.state === uiObserver.RouterPageState.ON_PAGE_SHOW) {
-      views.pageShown(key, RumNavigationTracker.viewName(info), info.path);
+      RumNavigationTracker.views.pageShown(key, RumNavigationTracker.viewName(info), info.path);
     } else if (info.state === uiObserver.RouterPageState.ON_PAGE_HIDE) {
-      views.pageHidden(key);
-    } else if (info.state === uiObserver.RouterPageState.ABOUT_TO_DISAPPEAR) {
-      views.pageGone(key);
+      RumNavigationTracker.views.pageHidden(key);
     }
   }
 
-  private static onDestination(views: PageViews, info: uiObserver.NavDestinationSwitchInfo): void {
-    // Either end is the string 'navBar' when it is the Navigation's own content.
+  // Of every ability: the system offers no scope for this one before the ability's window has content.
+  private static readonly onDestinationUpdate = (info: uiObserver.NavDestinationInfo): void =>
+    RumNavigationTracker.guarded((): void => {
+      const views: PageViews = RumNavigationTracker.views;
+      if (info.state === uiObserver.NavDestinationState.ON_SHOWN) {
+        views.destinationShown(info.navDestinationId, RumNavigationTracker.destinationName(info.name));
+      } else if (info.state === uiObserver.NavDestinationState.ON_HIDDEN) {
+        views.destinationHidden(info.navDestinationId);
+      } else if (info.state === uiObserver.NavDestinationState.ON_DISAPPEAR) {
+        views.destinationGone(info.navDestinationId);
+      }
+    });
+
+  private static onNavigated(info: uiObserver.NavDestinationSwitchInfo): void {
+    // 'navBar' when the Navigation is back to its own content.
     if (typeof info.to !== 'string') {
+      // Without an animation this comes before the destination says it is shown.
       const to: uiObserver.NavDestinationInfo = info.to as uiObserver.NavDestinationInfo;
-      views.destinationShown(RumNavigationTracker.text(to.navigationId), to.navDestinationId,
-        RumNavigationTracker.destinationName(to.name));
-    } else if (typeof info.from !== 'string') {
-      const from: uiObserver.NavDestinationInfo = info.from as uiObserver.NavDestinationInfo;
-      views.destinationsLeft(RumNavigationTracker.text(from.navigationId));
+      RumNavigationTracker.views.destinationShown(to.navDestinationId, RumNavigationTracker.destinationName(to.name));
     }
+    RumNavigationTracker.views.navigated();
   }
 
   /** Pure (testable): a destination's route name; one given as a resource has no name to read. */
   static destinationName(name: ResourceStr): string {
-    const text: string = RumNavigationTracker.text(name);
-    return text.length > 0 ? text : 'NavDestination';
-  }
-
-  private static text(value: ResourceStr): string {
-    return typeof value === 'string' ? value : '';
+    return typeof name === 'string' && name.length > 0 ? name : 'NavDestination';
   }
 
   /** Stable per-page key: prefer pageId, fall back to path. */

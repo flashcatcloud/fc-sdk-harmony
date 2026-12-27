@@ -16,6 +16,17 @@ class Rig {
     return this;
   }
 
+  /** What a navigation says, in order; '' is the Navigation's own content. */
+  go(from: string, to: string): void {
+    if (from.length > 0) {
+      this.views.destinationHidden(from);
+    }
+    if (to.length > 0) {
+      this.views.destinationShown(to.split(':')[0], to.split(':')[1]);
+    }
+    this.views.navigated();
+  }
+
   take(): string {
     const said: string = this.log.join(' ');
     this.log.length = 0;
@@ -37,49 +48,78 @@ export default function pageViewsTests(): void {
 
     it('eachDestinationIsAViewAndItsPageComesBack', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = new Rig().onIndex();
-      r.views.destinationShown('main', '0', 'A');
-      r.views.destinationShown('main', '1', 'B');
-      r.views.destinationShown('main', '0', 'A'); // popped back to
-      r.views.destinationsLeft('main');
+      r.go('', '0:A');
+      r.go('0', '1:B');
+      r.go('1', '0:A'); // popped back to
+      r.go('0', '');
       expect(r.take()).assertEqual('+A +B +A +Index');
     });
 
     it('twoDestinationsOfOneNameAreTwoViews', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = new Rig().onIndex();
-      r.views.destinationShown('main', '0', 'Item');
-      r.views.destinationShown('main', '1', 'Item');
+      r.go('', '0:Item');
+      r.go('0', '1:Item');
       expect(r.take()).assertEqual('+Item +Item');
+    });
+
+    it('aDialogGivesWayToTheDestinationUnderIt', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = new Rig().onIndex();
+      r.go('', '0:A');
+      r.go('', '1:Dialog'); // A is not hidden
+      r.views.destinationHidden('1');
+      r.views.navigated();
+      expect(r.take()).assertEqual('+A +Dialog +A');
     });
 
     it('theDestinationComesBackFromTheBackgroundAndFromAnotherPage', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = new Rig().onIndex();
-      r.views.destinationShown('main', '0', 'A');
+      r.go('', '0:A');
+      r.views.destinationHidden('0');
       r.views.pageHidden('1');
+      r.views.destinationShown('0', 'A');
       r.views.pageShown('1', 'Index', 'pages/Index');
       expect(r.take()).assertEqual('+A - +A');
+      r.views.destinationHidden('0');
       r.views.pageHidden('1');
       r.views.pageShown('2', 'Second', 'pages/Second');
-      r.views.destinationShown('', '5', 'S');
+      r.go('', '5:S');
+      r.views.destinationHidden('5');
       r.views.pageHidden('2');
+      r.views.destinationShown('0', 'A');
       r.views.pageShown('1', 'Index', 'pages/Index');
       expect(r.take()).assertEqual('- +Second +S - +A');
     });
 
-    it('aNavigationInsideADestinationGivesWayToIt', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+    it('goingBackToADestinationShowsTheNavigationInsideIt', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = new Rig().onIndex();
-      r.views.destinationShown('main', '1', 'Outer');
-      r.views.destinationShown('inner', '2', 'Y');
-      r.views.destinationsLeft('inner');
-      expect(r.take()).assertEqual('+Outer +Y +Outer');
-      r.views.destinationShown('inner', '4', 'Y2');
-      r.views.destinationsLeft('main'); // the inner one goes with it
-      expect(r.take()).assertEqual('+Y2 +Index');
+      r.go('', '1:Outer');
+      r.go('', '2:Y');
+      r.views.destinationHidden('2');
+      r.go('1', '3:Z');
+      r.views.destinationHidden('3');
+      r.views.destinationShown('1', 'Outer');
+      r.views.destinationShown('2', 'Y');
+      r.views.navigated();
+      expect(r.take()).assertEqual('+Outer +Y +Z +Y');
+      r.go('2', '');
+      expect(r.take()).assertEqual('+Outer');
+    });
+
+    it('aNavigationRemovedFromThePageGivesItBack', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = new Rig().onIndex();
+      r.go('', '1:Outer');
+      r.go('', '2:Y');
+      r.views.destinationGone('1');
+      r.views.destinationGone('2');
+      expect(r.take()).assertEqual('+Outer +Y +Index');
+      r.views.destinationGone('2'); // a hidden one is destroyed later: nothing new
+      expect(r.take()).assertEqual('');
     });
 
     it('aChangeWhileHiddenOpensNoViewUntilThePageIsBack', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = new Rig().onIndex();
       r.views.pageHidden('1');
-      r.views.destinationShown('main', '0', 'A');
+      r.go('', '0:A');
       expect(r.take()).assertEqual('-');
       r.views.pageShown('1', 'Index', 'pages/Index');
       expect(r.take()).assertEqual('+A');
@@ -87,32 +127,13 @@ export default function pageViewsTests(): void {
 
     it('destinationsAreTrackedOnAPageShownBeforeTheSdkStarted', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = new Rig();
-      r.views.destinationShown('main', '0', 'A');
-      r.views.destinationsLeft('main'); // the page has no name yet: no view rather than an unnamed one
-      r.views.destinationShown('main', '1', 'B');
-      r.views.pageHidden('1');
-      r.views.pageShown('1', 'Index', 'pages/Index');
-      r.views.destinationsLeft('main');
-      expect(r.take()).assertEqual('+A - +B - +B +Index');
-    });
-
-    it('aNewPageDoesNotTakeTheDestinationOfAPageShownBeforeTheSdkStarted', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const r: Rig = new Rig();
-      r.views.destinationShown('main', '0', 'A');
+      r.go('', '0:A');
+      r.go('0', ''); // the page has no name yet: no view rather than an unnamed one
+      r.go('', '1:B');
+      r.views.destinationHidden('1');
       r.views.pageHidden('1');
       r.views.pageShown('2', 'Second', 'pages/Second');
-      r.views.pageHidden('2');
-      r.views.pageShown('1', 'Index', 'pages/Index');
-      expect(r.take()).assertEqual('+A - +Second - +A');
-    });
-
-    it('aPageShownAgainAfterItWasDestroyedStartsAfresh', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const r: Rig = new Rig().onIndex();
-      r.views.destinationShown('main', '0', 'A');
-      r.views.pageHidden('1');
-      r.views.pageGone('1');
-      r.views.pageShown('1', 'Index', 'pages/Index');
-      expect(r.take()).assertEqual('+A - +Index');
+      expect(r.take()).assertEqual('+A - +B - +Second');
     });
 
     it('aDestinationNamedByAResourceHasAPlaceholderName', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {

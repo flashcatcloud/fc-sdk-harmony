@@ -51,7 +51,8 @@ GlobalRumMonitor.get().startView('home', 'Home');
     `startView` for those.
   - RUM enabled once a page is on screen, after a consent dialog say, reports
     from the next navigation on.
-  - Several `Navigation`s in one page: give each its own `.id(...)`.
+  - With a `Navigation` in each tab, switching tabs is not a navigation: the
+    view stays that of the destination opened last, until the next one.
   - An app that calls `startView` itself for its destinations should drop those
     calls or leave the option off, or each destination is reported twice.
 - **Tap tracking** with `setTrackUserInteractions(true)` (off by default)
