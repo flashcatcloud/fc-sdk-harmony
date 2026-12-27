@@ -46,11 +46,10 @@ export class PageViews {
   pageShown(key: string, name: string, path: string): void {
     let host: HostPage | undefined = this.hosts.get(key);
     if (host === undefined) {
-      const known: HostPage | null = this.host;
-      host = known !== null && known.page === null ? known : { page: null, destinations: new Map<string, Page>() };
-      host.page = { key: key, name: name, url: path };
+      host = { page: null, destinations: new Map<string, Page>() };
       this.hosts.set(key, host);
     }
+    host.page = { key: key, name: name, url: path };
     this.host = host;
     this.visible = true;
     this.show(this.top(host));
@@ -60,6 +59,9 @@ export class PageViews {
     const page: Page | null = this.host !== null ? this.host.page : null;
     if (page !== null && page.key !== key) {
       return; // another page is already shown, and its view is the open one
+    }
+    if (this.host !== null) {
+      this.hosts.set(key, this.host); // the page already on screen when tracking started: now it has a key
     }
     this.visible = false;
     this.show(null);

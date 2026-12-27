@@ -96,6 +96,16 @@ export default function pageViewsTests(): void {
       expect(r.take()).assertEqual('+A - +B - +B +Index');
     });
 
+    it('aNewPageDoesNotTakeTheDestinationOfAPageShownBeforeTheSdkStarted', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = new Rig();
+      r.views.destinationShown('main', '0', 'A');
+      r.views.pageHidden('1');
+      r.views.pageShown('2', 'Second', 'pages/Second');
+      r.views.pageHidden('2');
+      r.views.pageShown('1', 'Index', 'pages/Index');
+      expect(r.take()).assertEqual('+A - +Second - +A');
+    });
+
     it('aPageShownAgainAfterItWasDestroyedStartsAfresh', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const r: Rig = new Rig().onIndex();
       r.views.destinationShown('main', '0', 'A');

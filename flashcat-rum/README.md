@@ -49,6 +49,8 @@ GlobalRumMonitor.get().startView('home', 'Home');
     few milliseconds first.
   - Not views: switching `Tabs`, or content shown by a condition. Call
     `startView` for those.
+  - RUM enabled once a page is on screen, after a consent dialog say, reports
+    from the next navigation on.
   - Several `Navigation`s in one page: give each its own `.id(...)`.
   - An app that calls `startView` itself for its destinations should drop those
     calls or leave the option off, or each destination is reported twice.
