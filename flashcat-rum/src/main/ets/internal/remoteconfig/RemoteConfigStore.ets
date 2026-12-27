@@ -24,6 +24,7 @@ export class RemoteConfigValues {
   readonly refreshOnForeground: boolean;
   readonly sessionOnError: boolean | null;
   readonly vitalsUpdateFrequency: VitalsUpdateFrequency | null;
+  readonly sessionReplayOnError: boolean | null;
 
   constructor(
     sessionSampleRate: number | null,
@@ -33,7 +34,8 @@ export class RemoteConfigValues {
     ttlSeconds: number = DEFAULT_TTL_SECONDS,
     refreshOnForeground: boolean = false,
     sessionOnError: boolean | null = null,
-    vitalsUpdateFrequency: VitalsUpdateFrequency | null = null
+    vitalsUpdateFrequency: VitalsUpdateFrequency | null = null,
+    sessionReplayOnError: boolean | null = null
   ) {
     this.sessionSampleRate = sessionSampleRate;
     this.version = version;
@@ -43,6 +45,7 @@ export class RemoteConfigValues {
     this.refreshOnForeground = refreshOnForeground;
     this.sessionOnError = sessionOnError;
     this.vitalsUpdateFrequency = vitalsUpdateFrequency;
+    this.sessionReplayOnError = sessionReplayOnError;
   }
 }
 
@@ -60,11 +63,14 @@ export class DrawnConfiguration {
   readonly version: number;
   readonly sessionSampleRate: number;
   readonly sessionOnError: boolean;
+  readonly sessionReplayOnError: boolean;
 
-  constructor(version: number, sessionSampleRate: number, sessionOnError: boolean = false) {
+  constructor(version: number, sessionSampleRate: number, sessionOnError: boolean = false,
+    sessionReplayOnError: boolean = false) {
     this.version = version;
     this.sessionSampleRate = sessionSampleRate;
     this.sessionOnError = sessionOnError;
+    this.sessionReplayOnError = sessionReplayOnError;
   }
 }
 
@@ -76,15 +82,16 @@ const FIELD_TTL: string = 'ttl';
 const FIELD_REFRESH_ON_FOREGROUND: string = 'refresh_on_foreground';
 const FIELD_SESSION_ON_ERROR: string = 'session_on_error';
 const FIELD_VITALS_UPDATE_FREQUENCY: string = 'vitals_update_frequency';
+const FIELD_SESSION_REPLAY_ON_ERROR: string = 'session_replay_on_error';
 /**
  * Which fields the entry was written with. An entry written by an SDK that did
  * not read every field this one reads carries a validator for a response this
  * SDK has never seen: its values are kept, its validator is not, so the next
  * request asks for the whole body. Format 2 added `session_on_error`, format 3
- * `vitals_update_frequency`.
+ * `vitals_update_frequency`, format 4 `session_replay_on_error`.
  */
 const FIELD_FORMAT: string = 'format';
-const RECORD_FORMAT: number = 3;
+const RECORD_FORMAT: number = 4;
 const MAX_RATE: number = 100;
 
 /**
@@ -146,6 +153,9 @@ export class RemoteConfigStore {
     }
     if (values.vitalsUpdateFrequency !== null) {
       record[FIELD_VITALS_UPDATE_FREQUENCY] = values.vitalsUpdateFrequency;
+    }
+    if (values.sessionReplayOnError !== null) {
+      record[FIELD_SESSION_REPLAY_ON_ERROR] = values.sessionReplayOnError;
     }
     record[FIELD_TTL] = values.ttlSeconds;
     record[FIELD_REFRESH_ON_FOREGROUND] = values.refreshOnForeground;
@@ -237,8 +247,9 @@ export class RemoteConfigStore {
       hasRefreshSettings ? RemoteConfigStore.stringOf(record[FIELD_ETAG]) : null,
       ttl !== null && ttl > 0 ? ttl : DEFAULT_TTL_SECONDS,
       record[FIELD_REFRESH_ON_FOREGROUND] === true,
-      typeof record[FIELD_SESSION_ON_ERROR] === 'boolean' ? record[FIELD_SESSION_ON_ERROR] as boolean : null,
-      parseVitalsUpdateFrequency(record[FIELD_VITALS_UPDATE_FREQUENCY])
+      RemoteConfigStore.switchOf(record[FIELD_SESSION_ON_ERROR]),
+      parseVitalsUpdateFrequency(record[FIELD_VITALS_UPDATE_FREQUENCY]),
+      RemoteConfigStore.switchOf(record[FIELD_SESSION_REPLAY_ON_ERROR])
     );
   }
 
@@ -274,6 +285,10 @@ export class RemoteConfigStore {
       return null;
     }
     return value as number;
+  }
+
+  private static switchOf(value: Object | undefined): boolean | null {
+    return typeof value === 'boolean' ? value as boolean : null;
   }
 
   private static intOf(value: Object | undefined): number | null {

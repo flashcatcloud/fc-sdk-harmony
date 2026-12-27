@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `setSessionReplayOnError(true)` keeps the Session Replay of the sessions that
+  report an error, from a minute before it, whatever the replay sample rate; off
+  by default. Its views carry `session.sampled_for_error_replay`. The console's
+  `sessionReplayOnError` overrides it when remote configuration is enabled.
+
 ## 0.10.1
 
 - Main-thread janks are no longer reported as errors, so they no longer count in

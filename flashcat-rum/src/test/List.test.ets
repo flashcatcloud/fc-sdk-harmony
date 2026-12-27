@@ -20,10 +20,12 @@ import clearedSnapshotTests from './LastViewCleared.test';
 import viewAttributesTests from './ViewAttributes.test';
 import customTimingTests from './CustomTiming.test';
 import eventAssemblyTests from './EventAssembly.test';
+import replayOnErrorTests from './ReplayOnError.test';
 import tapTrackingTests from './TapTracking.test';
 
 export default function testsuite(): void {
   crashReportTests();
+  replayOnErrorTests();
   phase2Tests();
   schemaAlignmentTests();
   resourceKindTests();

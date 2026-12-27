@@ -100,7 +100,7 @@ export class DefaultRumMonitor implements RumMonitor {
       featureScope, core, configuration.applicationId, configuration.sessionSampleRate,
       remoteConfig, configuration.beforeSampling,
       controller === null ? null : (): void => controller.onSessionStarted(),
-      configuration.sessionOnError, collector);
+      configuration.sessionOnError, collector, configuration.sessionReplayOnError);
     this.startKeepAlive();
   }
 

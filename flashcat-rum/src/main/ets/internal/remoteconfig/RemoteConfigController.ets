@@ -66,6 +66,7 @@ const FIELD_RUM: string = 'rum';
 const FIELD_CUSTOM: string = 'custom';
 const FIELD_SESSION_SAMPLE_RATE: string = 'sessionSampleRate';
 const FIELD_SESSION_ON_ERROR: string = 'sessionOnError';
+const FIELD_SESSION_REPLAY_ON_ERROR: string = 'sessionReplayOnError';
 const FIELD_VITALS_UPDATE_FREQUENCY: string = 'vitalsUpdateFrequency';
 
 /**
@@ -321,7 +322,7 @@ export class RemoteConfigController {
     const custom: string | null = enabled ? RemoteConfigController.rawObjectOf(json[FIELD_CUSTOM]) : null;
     const ttl: number = RemoteConfigController.positiveIntOf(json[FIELD_TTL]) ?? DEFAULT_TTL_SECONDS;
     if (!this.store.write(new RemoteConfigValues(rate, version, custom, etag, ttl, refreshOnForeground, sessionOnError,
-      vitalsUpdateFrequency))) {
+      vitalsUpdateFrequency, RemoteConfigController.readSwitch(rumValues, FIELD_SESSION_REPLAY_ON_ERROR)))) {
       FlashcatLog.d('rum.remoteconfig: configuration exceeds the storage budget; keeping the values already in use');
       return ApplyOutcome.UNREADABLE;
     }

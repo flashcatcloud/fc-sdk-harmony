@@ -52,7 +52,7 @@ function testContext(): FlashcatContext {
   };
 }
 
-class FakeCore implements SdkCore {
+export class FakeCore implements SdkCore {
   readonly name: string = 'test';
   readonly featureContext: Record<string, Object> = {};
   readonly settings: Map<string, string> = new Map<string, string>();
@@ -61,6 +61,8 @@ class FakeCore implements SdkCore {
   /** What getFeature hands out: the RUM scope (storage commands included) and the crash feature. */
   rumScope: CapturingScope | null = null;
   crashScope: FakeCrashScope | null = null;
+  /** The Session Replay feature on the bus, when a test needs one. */
+  replayScope: FeatureScope | null = null;
   /** What getContext reports for this launch: change them to model an app update or a sign-out. */
   appVersion: string = '1.0.0';
   user: UserInfo = {};
@@ -75,6 +77,9 @@ class FakeCore implements SdkCore {
     }
     if (featureName === 'crash') {
       return this.crashScope;
+    }
+    if (featureName === 'session-replay') {
+      return this.replayScope;
     }
     return null;
   }
@@ -126,7 +131,7 @@ class FakeCore implements SdkCore {
 }
 
 /** Records what reaches storage, and which writes asked for an upload. */
-class CapturingScope implements FeatureScope {
+export class CapturingScope implements FeatureScope {
   readonly written: Array<Record<string, Object>> = [];
   readonly flushes: boolean[] = [];
   /** Storage's per-event size limit: a larger event is refused, as the core's persistence refuses it. */
@@ -357,7 +362,7 @@ function waitPast(ms: number): void {
   }
 }
 
-function raw(kind: string, timestampMs: number, key?: string): RumRawEvent {
+export function raw(kind: string, timestampMs: number, key?: string): RumRawEvent {
   const e: RumRawEvent = { kind, attributes: {}, timestampMs };
   if (key !== undefined) {
     e.key = key;
@@ -365,13 +370,13 @@ function raw(kind: string, timestampMs: number, key?: string): RumRawEvent {
   return e;
 }
 
-function startView(app: RumApplicationScope, atMs: number, key: string = 'home'): void {
+export function startView(app: RumApplicationScope, atMs: number, key: string = 'home'): void {
   const e: RumRawEvent = raw('startView', atMs, key);
   e.name = key;
   app.handleEvent(e);
 }
 
-function addError(app: RumApplicationScope, atMs: number, message: string = 'boom'): void {
+export function addError(app: RumApplicationScope, atMs: number, message: string = 'boom'): void {
   const e: RumRawEvent = raw('addError', atMs);
   e.errorMessage = message;
   e.errorSource = 'source';
@@ -396,7 +401,7 @@ function sampleRateOf(event: Record<string, Object>): Object | undefined {
   return configuration === undefined ? undefined : configuration['session_sample_rate'];
 }
 
-function newStore(core: FakeCore): RemoteConfigStore {
+export function newStore(core: FakeCore): RemoteConfigStore {
   return new RemoteConfigStore(core, RemoteConfigStore.buildStoreKey(core.getContext(), 'https://intake.example.com', 'app-1'));
 }
 

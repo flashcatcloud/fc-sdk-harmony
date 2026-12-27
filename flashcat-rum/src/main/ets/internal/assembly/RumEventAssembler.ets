@@ -3,6 +3,7 @@ import {
 } from '@flashcatcloud/core';
 import { util } from '@kit.ArkTS';
 import { DrawnConfiguration } from '../remoteconfig/RemoteConfigStore';
+import { ReplayOnError } from '../scope/ReplayOnError';
 
 const VIEW_URL_ATTRIBUTE: string = 'view.url';
 const BUILD_ID_ATTRIBUTE: string = 'build_id';
@@ -99,6 +100,9 @@ export class RumEventAssembler {
       // Kept only because it errored: its detail starts where the withheld
       // buffer reached, so the gap before reads as "not collected", not missing.
       session['sampled_for_error'] = true;
+    }
+    if (session['has_replay'] === true && ReplayOnError.isHeld(context, sessionId)) {
+      session['sampled_for_error_replay'] = true;
     }
     event['session'] = session;
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- With RUM's new `setSessionReplayOnError(true)`, a session the replay sample
+  rate did not draw is still replayed when it reports an error: the minute before
+  the error, then the rest of the session. Off by default.
+
 ## 0.10.1
 
 - No changes; released together with `@flashcatcloud/rum` 0.10.1.
