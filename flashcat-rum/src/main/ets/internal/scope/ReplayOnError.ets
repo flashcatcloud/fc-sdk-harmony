@@ -35,15 +35,20 @@ export class ReplayOnError {
     }
   }
 
+  /** Another session runs: a request of this one failed late, when its replay is no longer held. */
+  static isSuperseded(rum: Record<string, Object> | undefined, sessionId: string): boolean {
+    const current: string = (rum?.['session.id'] as string) ?? '';
+    return current.length > 0 && current !== sessionId;
+  }
+
   /** The session is kept: so is its replay, from the minute held on. */
   static release(core: SdkCore, sessionId: string): void {
     const rum: Record<string, Object> | undefined = core.getContext().featureContext[RUM_FEATURE_NAME];
     if (rum === undefined || rum['session.replay_on_error'] !== true || rum['session.replay_released'] === sessionId) {
       return;
     }
-    const current: string = (rum['session.id'] as string) ?? '';
-    if (current.length > 0 && current !== sessionId) {
-      return; // a request of an earlier session failed: the replay held is no longer that session's
+    if (ReplayOnError.isSuperseded(rum, sessionId)) {
+      return;
     }
     // Told first: what is recorded up to now joins what is held. A replay that starts later reads the context.
     core.getFeature(SESSION_REPLAY_FEATURE_NAME)?.sendEvent({
@@ -98,7 +103,8 @@ class ReplayOnErrorWriter implements EventWriter {
     if (!isErrorOf(event, this.sessionId)) {
       return this.writer.write(event, forceFlush);
     }
-    if (ReplayOnError.isHeld(this.context, this.sessionId)) {
+    if (ReplayOnError.isHeld(this.context, this.sessionId) &&
+      !ReplayOnError.isSuperseded(this.context.featureContext[RUM_FEATURE_NAME], this.sessionId)) {
       ReplayOnError.mark(event);
     }
     const written: boolean = this.writer.write(event, forceFlush);

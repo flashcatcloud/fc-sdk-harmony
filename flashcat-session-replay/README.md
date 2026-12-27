@@ -105,4 +105,4 @@ first redraw while it keeps redrawing; after each capture the recorder also wait
 as long as the capture took. The replay sample rate (the
 `SessionReplayConfigurationBuilder` argument) limits the cost to the sessions
 it records; with `setSessionReplayOnError(true)` every session RUM keeps pays it,
-and holds up to about 4 MB in memory.
+and holds up to about 2 MB in memory.

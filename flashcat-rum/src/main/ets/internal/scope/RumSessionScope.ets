@@ -491,6 +491,11 @@ export class RumSessionScope implements RumScope {
     return this.withheld !== null && this.withheld.isWithholding();
   }
 
+  /** Whether an error decides what is kept of this session: its events, or its replay. */
+  awaitsError(): boolean {
+    return this.isWithholding() || (this.sampled && this.draw.sessionReplayOnError);
+  }
+
   /** Whether the settings this session was drawn under are exactly these. */
   wasDrawnWith(sessionSampleRate: number, sessionOnError: boolean): boolean {
     return this.draw.sessionSampleRate === sessionSampleRate && this.draw.sessionOnError === sessionOnError;

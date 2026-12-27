@@ -244,6 +244,11 @@ export class RumApplicationScope implements RumScope {
     return this.session !== null && this.session.isWithholding();
   }
 
+  /** Whether an error decides what is kept of the running session. */
+  awaitsError(): boolean {
+    return this.session !== null && this.session.awaitsError();
+  }
+
   /** The app may be going away: a release the session has earned leaves now. */
   releaseScheduledWithheld(): void {
     if (this.session !== null) {

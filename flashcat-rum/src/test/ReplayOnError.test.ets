@@ -108,6 +108,7 @@ export default function replayOnErrorTests(): void {
         startView(r.app, Date.now());
         addError(r.app, Date.now());
         r.app.handleEvent(raw('markCrash', Date.now()));
+        expect(r.app.awaitsError()).assertFalse();
         expect(r.replay.released.length).assertEqual(0);
         expect(r.core.published['rum']['session.replay_released']).assertUndefined();
         expect(r.session('error')['has_replay']).assertUndefined();
@@ -136,6 +137,7 @@ export default function replayOnErrorTests(): void {
       for (const onError of [false, true]) {
         const r: Rig = new Rig(onError ? 0 : 100, onError, true);
         startView(r.app, Date.now());
+        expect(r.app.awaitsError()).assertTrue(); // so the mapper is asked about the crash first
         r.app.handleEvent(raw('markCrash', Date.now()));
         expect(r.replay.released.join()).assertEqual(r.id());
       }
@@ -164,6 +166,7 @@ export default function replayOnErrorTests(): void {
       startView(r.app, Date.now());
       r.app.handleEvent(raw('startResource', Date.now(), 'req'));
       const first: string = r.id();
+      r.held();
       r.app.stopCurrentSession(Date.now());
       startView(r.app, Date.now());
       expect(r.id() === first).assertFalse();
@@ -171,6 +174,8 @@ export default function replayOnErrorTests(): void {
       failed.errorMessage = 'timeout';
       r.app.handleEvent(failed);
       expect(r.replay.released.length).assertEqual(0);
+      expect(r.scope.ofType('error').length).assertEqual(1);
+      expect(r.session('error')['has_replay']).assertUndefined();
     });
 
     it('aRateTheHookSetsToZeroSwitchesItOff', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {

@@ -2,8 +2,8 @@ import { Segment } from './SegmentRecorder';
 
 /** How much of a session is held before its error, as RUM holds events for `sessionOnError`. */
 export const HELD_DURATION_MS = 60 * 1000;
-// Characters of the segments held, as JSON: two bytes each at most.
-export const HELD_MAX_CHARS = 2 * 1024 * 1024;
+// Characters of the segments held, as JSON: at most two bytes each in memory, three in storage.
+export const HELD_MAX_CHARS = 1024 * 1024;
 
 interface HeldSegment {
   start: number

@@ -55,7 +55,9 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.configuration = configuration;
     const sender: ReplayBatchSender = new ReplayBatchSender(core);
     this.sendBatch = (events: string[]): Promise<number> => sender.send(events);
-    this.segments = new SegmentRecorder(() => this.currentView(), (segment: Segment, onError: boolean) => this.keep(segment, onError), (view: RumView) => this.onSessionRecorded(view));
+    this.segments = new SegmentRecorder(() => this.currentView(),
+      (segment: Segment, onError: boolean) => this.keep(segment, onError),
+      (view: RumView) => this.onSessionRecorded(view));
   }
 
   /** The first screen of a session is recorded: from now on RUM says its events have a replay. */

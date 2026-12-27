@@ -152,9 +152,11 @@ export class SegmentRecorder implements ScreenSink {
 
   /**
    * Forgets what is held and not handed over yet (consent revoked, data cleared).
-   * The view goes on, and so does its segment numbering.
+   * The view goes on, and so does its segment numbering; its session is announced
+   * again with its next screen.
    */
   discard(): void {
+    this.recordedSessionId = '';
     this.screen = null;
     this.records = [];
     this.size = 0;

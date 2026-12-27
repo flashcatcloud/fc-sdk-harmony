@@ -839,7 +839,7 @@ export default function sessionOnErrorTests(): void {
         replayCrash(core, replay);
         monitor.releaseScheduledWithheld();
         expect(scope.written.length).assertEqual(2); // the standalone session only
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
         expect(core.featureContext['session.id']).assertEqual(current);
         for (const e of scope.written) {
           expect(sessionOf(e)['id'] === current).assertFalse();
@@ -1034,7 +1034,7 @@ export default function sessionOnErrorTests(): void {
         replayCrash(core, failed);
         expect(failed['delivered'] === true).assertFalse();
         expect(scope.written.length).assertEqual(0);
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
         // The next attempt lands, whole.
         scope.rejectAbove = Number.MAX_SAFE_INTEGER;
         const retried: Record<string, Object> = launchCrash(Date.now() - 5000);
@@ -1083,7 +1083,7 @@ export default function sessionOnErrorTests(): void {
         expect((errors[0]['date'] as number) >= before).assertTrue();
         expect((errors[0]['context'] as Record<string, Object>)['crash.crashed_at_ms']).assertEqual(crashedAtMs);
         expect(sessionOf(errors[0])['id'] === core.featureContext['session.id']).assertFalse();
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
       });
 
     it('aCrashOfASessionWithoutAViewIsCountedOnce',
@@ -3253,7 +3253,7 @@ export default function sessionOnErrorTests(): void {
         const scope: CapturingScope = new CapturingScope();
         const monitor: DefaultRumMonitor = featureWith(core, scope, 0, true);
         const sessionId: string = sessionWithoutView(monitor, core);
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
         fireUnhandledException(CRASH_TEXT);
         const view: Record<string, Object> = lastLaunchView(scope);
         expect(sessionOf(view)['id']).assertEqual(sessionId);

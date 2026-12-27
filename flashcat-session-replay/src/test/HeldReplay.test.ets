@@ -196,6 +196,11 @@ export default function heldReplayTests(): void {
       r.send('consent_revoked');
       r.error();
       expect(r.core.stored.length).assertEqual(0);
+      expect(r.core.contexts['session-replay']['recorded_session_id']).assertUndefined();
+      r.screen(); // granted again
+      r.send('flush');
+      expect(r.core.stored.length).assertEqual(1);
+      expect(r.core.contexts['session-replay']['recorded_session_id']).assertEqual('s1');
     });
 
     it('aSessionTheReplayRateDrewIsRecordedAsEver', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {

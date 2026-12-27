@@ -28,7 +28,7 @@ export class RumConfiguration {
   readonly vitalsUpdateFrequency: VitalsUpdateFrequency;
   /** A main-thread task that takes longer than this is a long task; 0 turns them off. Default 100. */
   readonly longTaskThresholdMs: number;
-  /** Keep the replay of the sessions that report an error only. Default false. */
+  /** Keep the replay of a session that reports an error, whatever the replay sample rate. Default false. */
   readonly sessionReplayOnError: boolean;
 
   constructor(
@@ -230,7 +230,7 @@ export class RumConfigurationBuilder {
    * first error (one the event mapper keeps) stores that minute, and the
    * session is recorded from there on. A session kept by `setSessionOnError` is
    * covered too, its replay leaving with its events. A session that ends
-   * without an error uploads no replay. What is held is lost when the process
+   * without an error uploads no replay, unless `setForcedSession` released it. What is held is lost when the process
    * is killed before the error is seen: a native crash or a freeze has no
    * replay unless the session errored earlier. An uncaught ArkTS exception has.
    *
