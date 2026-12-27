@@ -62,7 +62,7 @@ export class RumNavigationTracker {
       onPage: (info: uiObserver.RouterPageInfo): void =>
         RumNavigationTracker.guarded((): void => RumNavigationTracker.onPage(info)),
       onNavigated: (info: uiObserver.NavDestinationSwitchInfo): void => {
-        // `off` with a UIAbilityContext leaves this observer in place on some systems (seen on API 13).
+        // `off` with a UIAbilityContext leaves this observer in place (seen on API 13 and 24).
         if (RumNavigationTracker.attached.get(context) === listeners) {
           RumNavigationTracker.guarded((): void => RumNavigationTracker.onNavigated(info));
         }
