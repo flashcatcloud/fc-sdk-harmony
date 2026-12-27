@@ -213,10 +213,10 @@ export class FlashcatRum {
   }
 
   /**
-   * Start automatic View tracking for `router` navigation, scoped to `context`
-   * (a UIAbilityContext or a UIContext from UI land). Each page show/hide then
-   * emits start/stopView automatically, and each shown page's first frame sets
-   * its `view.loading_time`. Router tracking is a no-op unless RUM is enabled
+   * Start automatic View tracking for `router` pages and `Navigation`
+   * destinations, scoped to `context` (a UIAbilityContext or a UIContext from
+   * UI land). Each page or destination shown then has its view, and its first
+   * frame sets `view.loading_time`. View tracking is a no-op unless RUM is enabled
    * with `setTrackNavigation(true)`. Idempotent per ability: every
    * `getUIContext()` of its windows and the ability's own context count as one.
    * One window per ability is tracked: sub-windows of the same ability share its
@@ -236,8 +236,9 @@ export class FlashcatRum {
    * A context handed over here is held until `stopViewTracking(context)` or
    * its window stage is destroyed.
    *
-   * Covers `router`-based navigation only; `Navigation`/`NavDestination`-based
-   * apps should call startView/stopView manually for now.
+   * A `Navigation` showing its own content reports the page it is in. Content
+   * switched without navigating (`Tabs`, conditional rendering) is not a view:
+   * call startView for it.
    *
    * This is also where views start measuring the frames `context`'s window
    * draws (`view.refresh_rate_*`, `view.slow_frame` / `view.frozen_frame`,

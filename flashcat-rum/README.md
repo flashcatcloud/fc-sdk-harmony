@@ -39,9 +39,19 @@ GlobalRumMonitor.get().startView('home', 'Home');
   enable RUM in `AbilityStage.onCreate` for every launch to be timed. Apps that
   already call `startViewTracking(ctx)` / `stopViewTracking(ctx)` keep working;
   the same ability is never hooked twice.
-- **View auto-tracking** with `setTrackNavigation(true)` covers `router`-based
-  navigation only; `Navigation`/`NavDestination` apps should emit views
-  manually.
+- **View auto-tracking** with `setTrackNavigation(true)` (off by default) covers
+  `router` pages and the destinations of a `Navigation`.
+  - A destination's view is named after its route name, dialogs
+    (`NavDestinationMode.DIALOG`) included; its parameters are never read. Going
+    back starts a new view of the destination shown again.
+  - A `Navigation` showing its own content reports the page it is in. When the
+    app pushes its first destination as the page opens, that page has a view of a
+    few milliseconds first.
+  - Not views: switching `Tabs`, or content shown by a condition. Call
+    `startView` for those.
+  - Several `Navigation`s in one page: give each its own `.id(...)`.
+  - An app that calls `startView` itself for its destinations should drop those
+    calls or leave the option off, or each destination is reported twice.
 - **Tap tracking** with `setTrackUserInteractions(true)` (off by default)
   records a `tap` action for every tap on a control with a click handler, in
   the main window and the sub-windows of each ability, dialogs, sheets and
