@@ -154,6 +154,12 @@ export default function pageViewsTests(): void {
       expect(r.take()).assertEqual('-');
     });
 
+    it('aDestinationShownBeforeTrackingRestartedIsStoppedWhenHidden', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = new Rig();
+      r.go('1', '');
+      expect(r.take()).assertEqual('-');
+    });
+
     it('aDestinationNamedByAResourceHasAPlaceholderName', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       expect(RumNavigationTracker.destinationName('Detail')).assertEqual('Detail');
       expect(RumNavigationTracker.destinationName('')).assertEqual('NavDestination');

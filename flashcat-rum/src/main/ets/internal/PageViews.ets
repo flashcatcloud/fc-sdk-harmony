@@ -68,6 +68,9 @@ export class PageViews {
   destinationHidden(id: string): void {
     this.shownLate = false; // another navigation
     const key: string = PageViews.destinationKey(id);
+    if (this.open === null) {
+      this.sink.stop(key); // as in pageHidden
+    }
     this.destinations = this.destinations.filter((d: Page) => d.key !== key);
   }
 
