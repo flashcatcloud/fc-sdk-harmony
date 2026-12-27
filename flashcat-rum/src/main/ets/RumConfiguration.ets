@@ -103,6 +103,12 @@ export class RumConfigurationBuilder {
     return this;
   }
 
+  /**
+   * Start and stop views automatically for `router` pages and for the
+   * destinations of a `Navigation` (`NavDestination`). Off by default. A
+   * destination's view is named after its route name; its parameters are never
+   * read. See `FlashcatRum.startViewTracking`.
+   */
   setTrackNavigation(enabled: boolean): RumConfigurationBuilder {
     this.trackNavigation = enabled;
     return this;

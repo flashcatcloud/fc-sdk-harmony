@@ -21,9 +21,11 @@ import viewAttributesTests from './ViewAttributes.test';
 import customTimingTests from './CustomTiming.test';
 import eventAssemblyTests from './EventAssembly.test';
 import tapTrackingTests from './TapTracking.test';
+import pageViewsTests from './PageViews.test';
 
 export default function testsuite(): void {
   crashReportTests();
+  pageViewsTests();
   phase2Tests();
   schemaAlignmentTests();
   resourceKindTests();
