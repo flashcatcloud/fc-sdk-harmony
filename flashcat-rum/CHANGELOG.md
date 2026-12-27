@@ -6,6 +6,13 @@
   report an error, from a minute before it, whatever the replay sample rate; off
   by default. Its views carry `session.sampled_for_error_replay`. The console's
   `sessionReplayOnError` overrides it when remote configuration is enabled.
+- `setTrackNavigation(true)` starts and stops a view for each destination of a
+  `Navigation` (`NavDestination`), as it did for `router` pages only. The view is
+  named after the destination's route name, and its first frame sets
+  `view.loading_time`. The option stays off by default. **An app that already
+  turned it on and uses `Navigation` reports more views after the upgrade**; if it
+  also calls `startView` for its destinations, remove those calls, or each one is
+  reported twice.
 
 ## 0.10.1
 

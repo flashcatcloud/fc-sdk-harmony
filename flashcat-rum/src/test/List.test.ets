@@ -22,10 +22,12 @@ import customTimingTests from './CustomTiming.test';
 import eventAssemblyTests from './EventAssembly.test';
 import replayOnErrorTests from './ReplayOnError.test';
 import tapTrackingTests from './TapTracking.test';
+import pageViewsTests from './PageViews.test';
 
 export default function testsuite(): void {
   crashReportTests();
   replayOnErrorTests();
+  pageViewsTests();
   phase2Tests();
   schemaAlignmentTests();
   resourceKindTests();

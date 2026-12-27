@@ -58,7 +58,7 @@ const MAX_REJECTION_REASON_CHARS: number = 500;
 // The two error callbacks of one fault are delivered back to back.
 const SAME_FAULT_WINDOW_MS: number = 2000;
 
-/** Hooks an ability's window (frames, launch timing, router pages) and lets it
+/** Hooks an ability's window (frames, launch timing, page views) and lets it
  * go: what `FlashcatRum.startViewTracking` / `stopViewTracking` do, for the
  * windows the core reports. */
 export interface WindowTracking {
