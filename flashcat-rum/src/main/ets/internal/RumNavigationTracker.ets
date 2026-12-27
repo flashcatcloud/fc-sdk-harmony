@@ -82,7 +82,6 @@ export class RumNavigationTracker {
     for (const context of Array.from(RumNavigationTracker.attached.keys())) {
       RumNavigationTracker.release(context);
     }
-    RumNavigationTracker.views = new PageViews(RumNavigationTracker.sink);
     // Launch timing stays: a later startViewTracking hands it contexts again.
     if (RumNavigationTracker.launch !== null) {
       RumNavigationTracker.launch.detachAllContexts();
@@ -112,6 +111,8 @@ export class RumNavigationTracker {
     }
     if (RumNavigationTracker.attached.size === 0) {
       uiObserver.off('navDestinationUpdate', RumNavigationTracker.onDestinationUpdate);
+      // What is on screen changes unseen from here on.
+      RumNavigationTracker.views = new PageViews(RumNavigationTracker.sink);
     }
   }
 
@@ -168,11 +169,11 @@ export class RumNavigationTracker {
   private static onNavigated(info: uiObserver.NavDestinationSwitchInfo): void {
     // 'navBar' when the Navigation is back to its own content.
     if (typeof info.to !== 'string') {
-      // Without an animation this comes before the destination says it is shown.
       const to: uiObserver.NavDestinationInfo = info.to as uiObserver.NavDestinationInfo;
-      RumNavigationTracker.views.destinationShown(to.navDestinationId, RumNavigationTracker.destinationName(to.name));
+      RumNavigationTracker.views.navigatedTo(to.navDestinationId, RumNavigationTracker.destinationName(to.name));
+    } else {
+      RumNavigationTracker.views.navigatedBack();
     }
-    RumNavigationTracker.views.navigated();
   }
 
   /** Pure (testable): a destination's route name; one given as a resource has no name to read. */

@@ -18,7 +18,8 @@ interface Page {
  * The system says a destination is hidden before it says what replaces it, and
  * shows a `Navigation` nested in a destination after that destination. So what
  * is on screen is only noted as it changes (`destinationShown`, `-Hidden`), and
- * the view follows once the navigation is over (`navigated`, `pageShown`).
+ * the view follows once the navigation is over (`navigatedTo`, `navigatedBack`,
+ * `pageShown`).
  *
  * Until the first page event the page is unknown (RUM enabled once the app is
  * on screen): destinations are tracked all the same.
@@ -30,6 +31,8 @@ export class PageViews {
   // On screen, the last shown last: a dialog over a page, or a Navigation nested in a destination.
   private destinations: Page[] = [];
   private open: Page | null = null;
+  // Without an animation the navigation is over first, and what it shows is said after: followed as it is said.
+  private shownLate: boolean = false;
 
   constructor(sink: PageViewSink) {
     this.sink = sink;
@@ -46,6 +49,9 @@ export class PageViews {
       return; // another page is already shown, and its view is the open one
     }
     this.pageVisible = false;
+    if (this.open === null) {
+      this.sink.stop(key); // shown before tracking was stopped and started again: its view may be open
+    }
     this.follow();
   }
 
@@ -53,10 +59,14 @@ export class PageViews {
     const key: string = PageViews.destinationKey(id);
     if (!this.destinations.some((d: Page) => d.key === key)) {
       this.destinations.push({ key: key, name: name, url: name });
+      if (this.shownLate) {
+        this.follow();
+      }
     }
   }
 
   destinationHidden(id: string): void {
+    this.shownLate = false; // another navigation
     const key: string = PageViews.destinationKey(id);
     this.destinations = this.destinations.filter((d: Page) => d.key !== key);
   }
@@ -70,8 +80,16 @@ export class PageViews {
     }
   }
 
-  /** A `Navigation` finished going to another destination, or back to its own content. */
-  navigated(): void {
+  /** A `Navigation` finished going to the destination `id`. */
+  navigatedTo(id: string, name: string): void {
+    const key: string = PageViews.destinationKey(id);
+    this.shownLate = !this.destinations.some((d: Page) => d.key === key);
+    this.destinationShown(id, name);
+    this.follow();
+  }
+
+  /** A `Navigation` finished going back to its own content. */
+  navigatedBack(): void {
     this.follow();
   }
 

@@ -23,8 +23,10 @@ class Rig {
     }
     if (to.length > 0) {
       this.views.destinationShown(to.split(':')[0], to.split(':')[1]);
+      this.views.navigatedTo(to.split(':')[0], to.split(':')[1]);
+    } else {
+      this.views.navigatedBack();
     }
-    this.views.navigated();
   }
 
   take(): string {
@@ -67,7 +69,7 @@ export default function pageViewsTests(): void {
       r.go('', '0:A');
       r.go('', '1:Dialog'); // A is not hidden
       r.views.destinationHidden('1');
-      r.views.navigated();
+      r.views.navigatedTo('0', 'A');
       expect(r.take()).assertEqual('+A +Dialog +A');
     });
 
@@ -99,10 +101,20 @@ export default function pageViewsTests(): void {
       r.views.destinationHidden('3');
       r.views.destinationShown('1', 'Outer');
       r.views.destinationShown('2', 'Y');
-      r.views.navigated();
+      r.views.navigatedTo('1', 'Outer');
       expect(r.take()).assertEqual('+Outer +Y +Z +Y');
       r.go('2', '');
       expect(r.take()).assertEqual('+Outer');
+    });
+
+    it('withoutAnAnimationToo', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = new Rig().onIndex();
+      r.go('', '3:Z');
+      r.views.destinationHidden('3');
+      r.views.navigatedTo('1', 'Outer'); // said before what is shown
+      r.views.destinationShown('1', 'Outer');
+      r.views.destinationShown('2', 'Y');
+      expect(r.take()).assertEqual('+Z +Outer +Y');
     });
 
     it('aNavigationRemovedFromThePageGivesItBack', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -134,6 +146,12 @@ export default function pageViewsTests(): void {
       r.views.pageHidden('1');
       r.views.pageShown('2', 'Second', 'pages/Second');
       expect(r.take()).assertEqual('+A - +B - +Second');
+    });
+
+    it('aPageShownBeforeTrackingRestartedIsStoppedWhenHidden', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const r: Rig = new Rig();
+      r.views.pageHidden('1');
+      expect(r.take()).assertEqual('-');
     });
 
     it('aDestinationNamedByAResourceHasAPlaceholderName', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
