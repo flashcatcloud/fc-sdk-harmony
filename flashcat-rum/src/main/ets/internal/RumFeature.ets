@@ -1372,7 +1372,7 @@ export class RumFeature implements Feature, FeatureEventReceiver {
           if (control['report_crash'] === true) {
             asyncReportAttempted = true;
             try {
-              this.reportLiveCrash(stackText, message, type);
+              this.reportLiveCrash(stackText, message, type, true);
             } catch (reportError) {
               FlashcatLog.e(`rum.crash: live crash report failed: ${RumFeature.errorText(reportError)}`);
             }
@@ -1404,7 +1404,7 @@ export class RumFeature implements Feature, FeatureEventReceiver {
       }
       this.terminatingAtMs = nowMs;
       try {
-        this.reportLiveCrash(stackText, message, type);
+        this.reportLiveCrash(stackText, message, type, false);
       } catch (reportError) {
         // Reporting failure must never bypass the exit.
         FlashcatLog.e(`rum.error: crash report failed: ${RumFeature.errorText(reportError)}`);
@@ -1448,11 +1448,12 @@ export class RumFeature implements Feature, FeatureEventReceiver {
   }
 
   /**
-   * REPORT_AND_CONTINUE: the process survives the exception, so the crash is an
-   * is_crash error of the live session, counted in the active view. It is a
-   * crash, not an automatic error capture, so trackErrors does not gate it.
+   * A crash reported by the process it happened in: an is_crash error of the
+   * live session, counted in the active view. It is a crash, not an automatic
+   * error capture, so trackErrors does not gate it. `keptAlive`: the policy
+   * leaves the process running (REPORT_AND_CONTINUE), and the crash says so.
    */
-  private reportLiveCrash(stackText: string, message: string, type: string): void {
+  private reportLiveCrash(stackText: string, message: string, type: string, keptAlive: boolean): void {
     const m: DefaultRumMonitor | null = this.monitor;
     if (m === null) {
       FlashcatLog.d('rum.crash: live crash dropped because monitor is null');
@@ -1463,8 +1464,12 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     if (this.core.isAppStateKnown()) {
       fault['in_foreground'] = this.core.isAppInForeground();
     }
+    const attributes: Record<string, Object> = RumFeature.crashAttributes(fault);
+    if (keptAlive) {
+      attributes['crash.kept_alive'] = true;
+    }
     m.reportError(message, RumErrorSource.SOURCE, RumFeature.stackFramesOnly(stackText), true, 'unhandled',
-      RumFeature.crashAttributes(fault));
+      attributes);
     // The policy keeps the process alive, but another observer of the same
     // exception may still end it (e.g. a crash reporter exiting from its own
     // onException): what the session held leaves now, not after a jitter.

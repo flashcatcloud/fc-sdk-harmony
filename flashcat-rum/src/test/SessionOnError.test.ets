@@ -2591,6 +2591,41 @@ export default function sessionOnErrorTests(): void {
         expect(typeOf('', (): void => fireUnhandledRejection('plain refusal'))).assertUndefined();
       });
 
+    it('onlyACrashThePolicyKeepsTheProcessAliveThroughSaysSo',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The one error an uncaught exception writes, with the crash feature answering in `policy`
+        // ('' = no crash feature, where RUM reports the crash itself and exits).
+        const reported = (policy: string): Record<string, Object> => {
+          const core: FakeCore = new FakeCore();
+          if (policy.length > 0) {
+            core.crashScope = new FakeCrashScope(core);
+            core.crashScope.policy = policy;
+          }
+          const scope: CapturingScope = new CapturingScope();
+          const monitor: DefaultRumMonitor = featureWith(core, scope, 100, false);
+          monitor.startView('home', 'home');
+          fireUnhandledException(CRASH_TEXT);
+          const errors: Array<Record<string, Object>> = scope.ofType('error');
+          expect(errors.length).assertEqual(1);
+          return errors[0];
+        };
+        const isCrash = (event: Record<string, Object>): Object =>
+          (event['error'] as Record<string, Object>)['is_crash'];
+        const marker = (event: Record<string, Object>): Object | undefined =>
+          ((event['context'] ?? {}) as Record<string, Object>)['crash.kept_alive'];
+
+        const continued: Record<string, Object> = reported('report_and_continue');
+        expect(isCrash(continued)).assertEqual(true);
+        expect(marker(continued)).assertEqual(true);
+        // Negative controls: a crash that ends the process, and an exception that is not a crash.
+        const exiting: Record<string, Object> = reported('');
+        expect(isCrash(exiting)).assertEqual(true);
+        expect(marker(exiting)).assertUndefined();
+        const observed: Record<string, Object> = reported('observe_only');
+        expect(isCrash(observed)).assertEqual(false);
+        expect(marker(observed)).assertUndefined();
+      });
+
     it('typesAReportedCrashWithTheTypeTheCrashFeatureGaveIt',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const typeOf = (crash: Record<string, Object>): Object | undefined => {

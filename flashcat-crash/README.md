@@ -117,6 +117,13 @@ session, like any other event. A crash before the first view is recorded
 without a view. The same caveat as `OBSERVE_ONLY`
 applies to the app's state after the exception.
 
+These crashes carry the attribute `crash.kept_alive: true`, so they can be told
+apart from the crashes that ended the app, for example to compare the crash rate
+with and without them. It says that the SDK left the process running: another
+error observer in the app may still have ended it. Crashes reported by
+`@flashcatcloud/rum` 0.10.1 and earlier never carry it, so a crash without it did
+not necessarily end the app.
+
 ### `OBSERVE_ONLY`
 
 The SDK reports the observed exception asynchronously as a non-crash error and
