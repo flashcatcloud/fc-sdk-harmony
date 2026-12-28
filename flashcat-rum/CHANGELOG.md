@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2
 
 - `setSessionReplayOnError(true)` keeps the Session Replay of the sessions that
   report an error, from a minute before it, whatever the replay sample rate; off

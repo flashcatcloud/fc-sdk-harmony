@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2
 
 - With RUM's new `setSessionReplayOnError(true)`, a session the replay sample
   rate did not draw is still replayed when it reports an error: the minute before

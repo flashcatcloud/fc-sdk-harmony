@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2
+
+- No changes; released together with `@flashcatcloud/rum` 0.10.2.
+
 ## 0.10.1
 
 - Removed: the system's main-thread jank reports (`error.category = "Jank"`,
@@ -32,7 +36,7 @@
 - An uncaught error that carries a business error code (for example a
   `BusinessError` thrown by a system API such as `resourceManager.getStringSync`)
   is reported once instead of twice. The two error callbacks of the fault now
-  agree on its fingerprint; the code itself is still part of the reported message.
+  agree on its fingerprint; the code itself is in the reported stack.
 
 ## 0.9.1
 
