@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A crash reported under `JsCrashPolicy.REPORT_AND_CONTINUE` carries the attribute
+  `crash.kept_alive: true`: the SDK left the app running. Use it to tell these
+  crashes from the ones that ended the app. They still count as crashes; a crash
+  reported by an earlier version does not carry it.
 - `setSessionReplayOnError(true)` keeps the Session Replay of the sessions that
   report an error, from a minute before it, whatever the replay sample rate; off
   by default. Its views carry `session.sampled_for_error_replay`. The console's
