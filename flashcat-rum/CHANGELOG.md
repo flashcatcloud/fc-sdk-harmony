@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.2
 
 - A crash reported under `JsCrashPolicy.REPORT_AND_CONTINUE` carries the attribute
   `crash.kept_alive: true`: the SDK left the app running. Use it to tell these
