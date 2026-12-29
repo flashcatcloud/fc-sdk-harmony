@@ -169,6 +169,19 @@ export class SegmentRecorder implements ScreenSink {
   }
 
   /**
+   * Whether the current view has no screen yet although it would be recorded: a view that started without a
+   * redraw, the app back from the background, recording allowed again. Only a capture gives it one.
+   */
+  needsScreen(): boolean {
+    if (this.paused) {
+      return false;
+    }
+    const view: RumView | null = this.currentView();
+    return view !== null && (this.screen === null || this.view === null ||
+      view.viewId !== this.view.viewId || view.sessionId !== this.view.sessionId);
+  }
+
+  /**
    * Follows RUM to its current view: closes the segment of a view that ended.
    * The new view's first segment starts with its own first capture, not with
    * what the previous page showed. False when RUM records nothing right now.

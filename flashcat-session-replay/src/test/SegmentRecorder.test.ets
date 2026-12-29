@@ -232,5 +232,36 @@ export default function segmentRecorderTests(): void {
       expect(h.uploaded.length).assertEqual(2);
       expect(h.uploaded[1].index_in_view).assertEqual(1);
     });
+
+    it('needsAScreenOnlyForAViewThatHasNone', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const h: Harness = new Harness();
+      expect(h.recorder.needsScreen()).assertTrue();
+      h.recorder.onScreen(screenOf('#aa'));
+      expect(h.recorder.needsScreen()).assertFalse();
+      h.recorder.flush();
+      expect(h.recorder.needsScreen()).assertFalse();
+      // A view that started without a redraw, then the same view in a renewed session.
+      h.view = { applicationId: 'app', sessionId: 's1', viewId: 'v2', onError: false };
+      expect(h.recorder.needsScreen()).assertTrue();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.view = { applicationId: 'app', sessionId: 's2', viewId: 'v2', onError: false };
+      expect(h.recorder.needsScreen()).assertTrue();
+      h.recorder.onScreen(screenOf('#aa'));
+      // Nothing recorded: no capture, until recording is allowed again.
+      h.view = null;
+      expect(h.recorder.needsScreen()).assertFalse();
+      h.recorder.flush();
+      h.view = { applicationId: 'app', sessionId: 's2', viewId: 'v2', onError: false };
+      expect(h.recorder.needsScreen()).assertTrue();
+      h.recorder.onScreen(screenOf('#aa'));
+      // In the background, and back from it.
+      h.recorder.pause();
+      expect(h.recorder.needsScreen()).assertFalse();
+      h.recorder.resume();
+      expect(h.recorder.needsScreen()).assertTrue();
+      h.recorder.onScreen(screenOf('#aa'));
+      h.recorder.discard();
+      expect(h.recorder.needsScreen()).assertTrue();
+    });
   });
 }
