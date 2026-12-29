@@ -1,5 +1,6 @@
-import { http } from '@kit.NetworkKit';
-import { SdkCore, FlashcatContext, IntakeTarget, TrackingConsent, FlashcatLog } from '@flashcatcloud/core';
+import {
+  BackgroundResponse, SdkCore, FlashcatContext, IntakeTarget, requestInBackground, TrackingConsent, FlashcatLog
+} from '@flashcatcloud/core';
 import { RumEventAssembler } from './assembly/RumEventAssembler';
 
 const ACTIVE_PATH: string = '/api/v2/rum/active';
@@ -22,7 +23,7 @@ export interface ActiveBeaconSender {
   send(url: string, body: string): Promise<number>;
 }
 
-/** Real sender, on the same NetworkKit stack the intake uploads run on. */
+/** Real sender, on the same path the intake uploads take. */
 export class HttpActiveBeaconSender implements ActiveBeaconSender {
   private readonly userAgent: string;
 
@@ -31,31 +32,18 @@ export class HttpActiveBeaconSender implements ActiveBeaconSender {
   }
 
   async send(url: string, body: string): Promise<number> {
-    let request: http.HttpRequest | null = null;
-    try {
-      request = http.createHttp();
-      const response: http.HttpResponse = await request.request(url, {
-        method: http.RequestMethod.POST,
-        header: { 'Content-Type': 'application/json', 'User-Agent': this.userAgent } as Record<string, string>,
-        extraData: body,
-        expectDataType: http.HttpDataType.STRING,
-        connectTimeout: TIMEOUT_MS,
-        readTimeout: TIMEOUT_MS
-      });
-      FlashcatLog.d(`rum.active: POST ${ACTIVE_PATH} -> ${response.responseCode}`);
-      return response.responseCode as number;
-    } catch (e) {
-      FlashcatLog.d(`rum.active: POST ${ACTIVE_PATH} failed: ${e instanceof Error ? e.message : 'network error'}`);
+    const response: BackgroundResponse = await requestInBackground({
+      url: url,
+      header: { 'Content-Type': 'application/json', 'User-Agent': this.userAgent },
+      body: body,
+      timeoutMs: TIMEOUT_MS
+    });
+    if (response.code === 0) {
+      FlashcatLog.d(`rum.active: POST ${ACTIVE_PATH} failed: ${response.error}`);
       return NETWORK_ERROR;
-    } finally {
-      if (request !== null) {
-        try {
-          request.destroy();
-        } catch (_e) {
-          // Nothing left to release.
-        }
-      }
     }
+    FlashcatLog.d(`rum.active: POST ${ACTIVE_PATH} -> ${response.code}`);
+    return response.code;
   }
 }
 

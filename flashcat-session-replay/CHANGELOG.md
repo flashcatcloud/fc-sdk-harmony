@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Batches are encoded, compressed and sent off the main thread.
+
 ## 0.10.2
 
 - With RUM's new `setSessionReplayOnError(true)`, a session the replay sample
