@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The snapshot of the last view, kept to attribute a crash found on the next
+  launch, is written over one of two open files in turn instead of replacing a
+  file each time: a write on the main thread takes a fraction of what it did.
+
 ## 0.10.2
 
 - No changes; released together with `@flashcatcloud/rum` 0.10.2.

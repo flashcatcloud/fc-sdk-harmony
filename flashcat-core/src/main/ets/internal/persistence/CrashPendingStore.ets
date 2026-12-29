@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { buffer, util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { FeatureEventReceiver } from '../../api/feature/Feature';
 import { FlashcatLog } from '../FlashcatLog';
@@ -13,7 +14,13 @@ const LOOP_FILE: string = 'loop.json';
 // observe in-process (native crashes, freezes) carry no RUM identity of their
 // own, so on the next launch this is the only record of which session/view the
 // app was in when it died. Mirrors the Android SDK's `lastViewEvent`.
-const LAST_VIEW_FILE: string = 'last-view.json';
+//
+// Kept in two files written in turn (see writeLastView), so that a kill in the
+// middle of a write leaves the other one whole.
+const LAST_VIEW_SLOTS: string[] = ['last-view-0.dat', 'last-view-1.dat'];
+// The single file earlier versions replaced on every write. The launch that
+// reads it deletes it, so while it exists it is the newest snapshot.
+const LEGACY_LAST_VIEW_FILE: string = 'last-view.json';
 const TMP_SUFFIX: string = '.tmp';
 // A ViewEvent is re-emitted on every action/error/resource, so this file is
 // rewritten far more often than the other sidecars. Cap it so a pathological
@@ -32,6 +39,11 @@ const MAX_PENDING_INCIDENTS: number = 32;
  */
 export class CrashPendingStore implements FeatureEventReceiver {
   private readonly rootDir: string;
+  // Open for the life of the process, -1 until written: opening, closing and
+  // renaming a file cost far more than the write itself.
+  private slotFds: number[] = [-1, -1];
+  // The sequence number of the newest whole slot; -1 until the slots are read.
+  private lastViewSeq: number = -1;
 
   constructor(context: common.Context, sweepOrphans: boolean = true) {
     this.rootDir = `${context.filesDir}/flashcat/crash-pending`;
@@ -98,7 +110,7 @@ export class CrashPendingStore implements FeatureEventReceiver {
       event['success'] = this.writeLastView(
         CrashPendingStore.stringValue(event['serialized']));
     } else if (type === 'crash_storage_read_last_view') {
-      event['serialized'] = this.readSidecar(LAST_VIEW_FILE);
+      event['serialized'] = this.readLastView();
     } else if (type === 'crash_storage_delete_last_view') {
       this.deleteLastView();
     } else if (type === 'crash_storage_wipe') {
@@ -136,46 +148,109 @@ export class CrashPendingStore implements FeatureEventReceiver {
    * refused user's data does not sit on disk — this file has to go with them.
    */
   private deleteLastView(): void {
+    for (let slot: number = 0; slot < LAST_VIEW_SLOTS.length; slot += 1) {
+      this.closeSlot(slot);
+      this.unlinkQuietly(LAST_VIEW_SLOTS[slot]);
+    }
+    this.unlinkQuietly(LEGACY_LAST_VIEW_FILE);
+    this.lastViewSeq = 0;
+  }
+
+  private unlinkQuietly(fileName: string): void {
     try {
-      fs.unlinkSync(`${this.rootDir}/${LAST_VIEW_FILE}`);
+      fs.unlinkSync(`${this.rootDir}/${fileName}`);
     } catch (_error) {
       // Never written, or already gone.
     }
   }
 
+  private closeSlot(slot: number): void {
+    const fd: number = this.slotFds[slot];
+    this.slotFds[slot] = -1;
+    if (fd !== -1) {
+      try {
+        fs.closeSync(fd);
+      } catch (_error) {
+        // Nothing left to release.
+      }
+    }
+  }
+
   /**
-   * Persist the latest ViewEvent and the session record. Written to a temp file
-   * and renamed over the old one, so a kill mid-write leaves the previous file
-   * whole instead of a truncated one the next launch cannot parse (losing the
-   * session the crash happened in). Without the fsync the other sidecars pay:
-   * this runs whenever the view changes, and a write the kill beats only loses
-   * the newest update — the file before it still names the session.
+   * Persist the latest ViewEvent and the session record, over the older of the
+   * two slots. A slot holds `<seq>\n<serialized>\n<seq>\n`, then whatever a
+   * longer snapshot left behind: a write cut short by a kill does not reach
+   * the second number, and the next launch reads the other slot. The bytes
+   * belong to the page cache once written, so a kill right after loses
+   * nothing. No fsync: the file is lost to a power cut only, not to a crash of
+   * the app. `serialized` is JSON on one line.
    */
   private writeLastView(serialized: string): boolean {
     if (serialized.length === 0 || serialized.length > MAX_LAST_VIEW_BYTES) {
       return false;
     }
-    this.ensureDir();
-    const path: string = `${this.rootDir}/${LAST_VIEW_FILE}`;
-    const tmpPath: string = `${path}${TMP_SUFFIX}`;
+    if (this.lastViewSeq === -1) {
+      this.readSlots();
+    }
+    const seq: number = this.lastViewSeq + 1;
+    const slot: number = seq % LAST_VIEW_SLOTS.length;
     try {
-      const mode: number = fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC;
-      const file: fs.File = fs.openSync(tmpPath, mode);
-      try {
-        fs.writeSync(file.fd, serialized);
-      } finally {
-        fs.closeSync(file);
+      if (this.slotFds[slot] === -1) {
+        this.ensureDir();
+        this.slotFds[slot] = fs.openSync(`${this.rootDir}/${LAST_VIEW_SLOTS[slot]}`,
+          fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE).fd;
       }
-      fs.renameSync(tmpPath, path);
-      return true;
+      const text: string = `${seq}\n${serialized}\n${seq}\n`;
+      const written: number = fs.writeSync(this.slotFds[slot], text, { offset: 0 });
+      if (written !== buffer.byteLength(text, 'utf-8')) {
+        throw new Error(`only ${written} bytes written`); // a full disk
+      }
     } catch (error) {
       FlashcatLog.e(`crash.storage: last-view write failed: ${CrashPendingStore.errorText(error)}`);
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch (_cleanup) {
-        // best-effort temp cleanup
-      }
+      this.closeSlot(slot);
       return false;
+    }
+    this.lastViewSeq = seq;
+    return true;
+  }
+
+  /** The newest snapshot, '' when there is none. */
+  private readLastView(): string {
+    const legacy: string = this.readSidecar(LEGACY_LAST_VIEW_FILE);
+    return legacy.length > 0 ? legacy : this.readSlots();
+  }
+
+  /** The newest whole slot's snapshot, '' when there is none. The next write goes over the other slot. */
+  private readSlots(): string {
+    let newest: string = '';
+    let newestSeq: number = 0;
+    for (const name of LAST_VIEW_SLOTS) {
+      const lines: string[] = this.readSlot(name).split('\n', 3);
+      const seq: number = Number.parseInt(lines[0]);
+      if (lines.length === 3 && seq > newestSeq && lines[2] === lines[0]) {
+        newest = lines[1];
+        newestSeq = seq;
+      }
+    }
+    this.lastViewSeq = newestSeq;
+    return newest;
+  }
+
+  /** Read as bytes: what a longer snapshot left behind can start in the middle of a character. */
+  private readSlot(fileName: string): string {
+    let fd: number = -1;
+    try {
+      const path: string = `${this.rootDir}/${fileName}`;
+      const bytes: ArrayBuffer = new ArrayBuffer(fs.statSync(path).size);
+      fd = fs.openSync(path, fs.OpenMode.READ_ONLY).fd;
+      const length: number = fs.readSync(fd, bytes);
+      return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(bytes, 0, length));
+    } catch (_error) {
+      return '';
+    } finally {
+      if (fd !== -1) {
+        fs.closeSync(fd);
+      }
     }
   }
 
