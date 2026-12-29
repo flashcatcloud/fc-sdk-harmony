@@ -77,17 +77,27 @@ export default function crashPendingStoreTests(): void {
         expect(readLastView(store)).assertEqual('{"v":2}');
       });
 
-    it('deletingTheLastViewLeavesNoFileAndLaterWritesLand',
+    it('deletingTheLastViewLeavesNoDataAndLaterWritesLand',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const dir: string = newDir();
         const store: CrashPendingStore = storeIn(dir);
         writeLastView(store, '{"v":1}');
         writeLastView(store, '{"v":2}');
         store.onReceive({ 'type': 'crash_storage_delete_last_view' });
-        expect(fs.listFileSync(`${dir}/flashcat/crash-pending`).length).assertEqual(0);
+        for (const name of fs.listFileSync(`${dir}/flashcat/crash-pending`)) {
+          expect(fs.statSync(`${dir}/flashcat/crash-pending/${name}`).size).assertEqual(0);
+        }
         expect(readLastView(store)).assertEqual('');
         expect(writeLastView(store, '{"v":3}')).assertTrue();
         expect(readLastView(storeIn(dir))).assertEqual('{"v":3}');
+        // Another instance on the same directory deletes it: what this one writes next is still found.
+        storeIn(dir).onReceive({ 'type': 'crash_storage_delete_last_view' });
+        expect(readLastView(storeIn(dir))).assertEqual('');
+        expect(writeLastView(store, '{"v":4}')).assertTrue();
+        expect(readLastView(storeIn(dir))).assertEqual('{"v":4}');
+        store.close();
+        expect(writeLastView(store, '{"v":5}')).assertTrue();
+        expect(readLastView(storeIn(dir))).assertEqual('{"v":5}');
       });
 
     it('theSnapshotOfAnEarlierSdkVersionIsRead', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -100,9 +110,10 @@ export default function crashPendingStoreTests(): void {
       fs.closeSync(fd);
       const relaunched: CrashPendingStore = storeIn(dir);
       expect(readLastView(relaunched)).assertEqual('{"v":"earlier"}');
-      relaunched.onReceive({ 'type': 'crash_storage_delete_last_view' });
+      // Read once, even when RUM can make nothing of it: it must not hide what is written next.
       expect(fs.accessSync(legacy)).assertFalse();
-      expect(readLastView(relaunched)).assertEqual('');
+      expect(writeLastView(relaunched, '{"v":"next"}')).assertTrue();
+      expect(readLastView(storeIn(dir))).assertEqual('{"v":"next"}');
     });
   });
 }

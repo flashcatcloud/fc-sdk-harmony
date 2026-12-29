@@ -59,7 +59,9 @@ const fileIo = {
       pseudoFds.set(fd, { path: p, bytes: Buffer.from(pseudoFiles.get(p) ?? '', 'utf8'), pos: 0 });
       return { fd };
     }
-    return { fd: nodeFs.openSync(p, flagsFor(mode)) };
+    // Creating a file does not empty one that exists; only TRUNC does.
+    const keep = ((mode ?? 0) & (OpenMode.CREATE | OpenMode.TRUNC | OpenMode.APPEND)) === OpenMode.CREATE;
+    return { fd: nodeFs.openSync(p, keep ? nodeFs.constants.O_RDWR | nodeFs.constants.O_CREAT : flagsFor(mode)) };
   },
   readSync: (fd, buf, options) => {
     calls.readSync += 1;
@@ -103,6 +105,7 @@ const fileIo = {
   close: (file) => new Promise((resolve, reject) => setImmediate(() => {
     try { nodeFs.closeSync(typeof file === 'object' ? file.fd : file); resolve(); } catch (e) { reject(e); }
   })),
+  truncateSync: (p, len) => nodeFs.truncateSync(p, len),
   fsyncSync: (fd) => nodeFs.fsyncSync(fd),
   closeSync: (file) => {
     const fd = typeof file === 'object' ? file.fd : file;

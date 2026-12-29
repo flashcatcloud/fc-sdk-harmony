@@ -18,8 +18,8 @@ const LOOP_FILE: string = 'loop.json';
 // Kept in two files written in turn (see writeLastView), so that a kill in the
 // middle of a write leaves the other one whole.
 const LAST_VIEW_SLOTS: string[] = ['last-view-0.dat', 'last-view-1.dat'];
-// The single file earlier versions replaced on every write. The launch that
-// reads it deletes it, so while it exists it is the newest snapshot.
+// The single file earlier versions replaced on every write. Deleted once read,
+// so while it exists it is the newest snapshot.
 const LEGACY_LAST_VIEW_FILE: string = 'last-view.json';
 const TMP_SUFFIX: string = '.tmp';
 // A ViewEvent is re-emitted on every action/error/resource, so this file is
@@ -39,7 +39,7 @@ const MAX_PENDING_INCIDENTS: number = 32;
  */
 export class CrashPendingStore implements FeatureEventReceiver {
   private readonly rootDir: string;
-  // Open for the life of the process, -1 until written: opening, closing and
+  // Kept open, -1 until written: opening, closing and
   // renaming a file cost far more than the write itself.
   private slotFds: number[] = [-1, -1];
   // The sequence number of the newest whole slot; -1 until the slots are read.
@@ -148,20 +148,30 @@ export class CrashPendingStore implements FeatureEventReceiver {
    * refused user's data does not sit on disk — this file has to go with them.
    */
   private deleteLastView(): void {
-    for (let slot: number = 0; slot < LAST_VIEW_SLOTS.length; slot += 1) {
-      this.closeSlot(slot);
-      this.unlinkQuietly(LAST_VIEW_SLOTS[slot]);
+    for (const name of LAST_VIEW_SLOTS) {
+      try {
+        // Emptied, not unlinked: another instance of the SDK may have it open, and
+        // would go on writing to a file no launch can find.
+        fs.truncateSync(`${this.rootDir}/${name}`, 0);
+      } catch (_error) {
+        // Never written.
+      }
     }
-    this.unlinkQuietly(LEGACY_LAST_VIEW_FILE);
-    this.lastViewSeq = 0;
+    this.deleteLegacyLastView();
   }
 
-  private unlinkQuietly(fileName: string): void {
+  private deleteLegacyLastView(): void {
     try {
-      fs.unlinkSync(`${this.rootDir}/${fileName}`);
+      fs.unlinkSync(`${this.rootDir}/${LEGACY_LAST_VIEW_FILE}`);
     } catch (_error) {
       // Never written, or already gone.
     }
+  }
+
+  /** The SDK stops: releases the open files. A later write opens them again. */
+  close(): void {
+    this.closeSlot(0);
+    this.closeSlot(1);
   }
 
   private closeSlot(slot: number): void {
@@ -217,7 +227,11 @@ export class CrashPendingStore implements FeatureEventReceiver {
   /** The newest snapshot, '' when there is none. */
   private readLastView(): string {
     const legacy: string = this.readSidecar(LEGACY_LAST_VIEW_FILE);
-    return legacy.length > 0 ? legacy : this.readSlots();
+    if (legacy.length > 0) {
+      this.deleteLegacyLastView();
+      return legacy;
+    }
+    return this.readSlots();
   }
 
   /** The newest whole slot's snapshot, '' when there is none. The next write goes over the other slot. */
