@@ -169,16 +169,11 @@ export class SegmentRecorder implements ScreenSink {
   }
 
   /**
-   * Whether the current view has no screen yet although it would be recorded: a view that started without a
-   * redraw, the app back from the background, recording allowed again. Only a capture gives it one.
+   * Whether, after flush(), the current view has no screen although it would be recorded: a view that
+   * started without a redraw, the app back from the background, recording allowed again.
    */
   needsScreen(): boolean {
-    if (this.paused) {
-      return false;
-    }
-    const view: RumView | null = this.currentView();
-    return view !== null && (this.screen === null || this.view === null ||
-      view.viewId !== this.view.viewId || view.sessionId !== this.view.sessionId);
+    return this.screen === null && this.isRecording();
   }
 
   /**

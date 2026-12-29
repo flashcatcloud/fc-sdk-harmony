@@ -198,6 +198,8 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
         this.segments.pause();
       } else {
         this.segments.flush();
+        // The screen may be the closed window's, and one that was only covered need not redraw.
+        this.windows.forEach((recorder: WindowRecorder | null) => recorder?.refresh());
       }
     }
   }
