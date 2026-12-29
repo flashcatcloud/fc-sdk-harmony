@@ -1,6 +1,7 @@
 import { util } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { zlib } from '@kit.BasicServicesKit';
+import { UNREADABLE_BATCH } from '@flashcatcloud/core';
 import { Segment } from './SegmentRecorder';
 
 /** One segment ready to send: its compressed records and its metadata. */
@@ -86,9 +87,17 @@ export async function encodeSegments(lines: string[]): Promise<EncodedSegment[]>
   return segments;
 }
 
-/** The multipart body of a stored batch, or null when nothing in it can be played. */
-export async function encodeBatch(path: string, boundary: string): Promise<ArrayBuffer | null> {
-  const lines: string[] = fs.readTextSync(path).split('\n').filter((line: string) => line.length > 0);
-  const segments: EncodedSegment[] = await encodeSegments(lines);
-  return segments.length === 0 ? null : multipartBody(segments, boundary).buffer as ArrayBuffer;
+/**
+ * The multipart body of a stored batch, or the status to answer for it without a request:
+ * UNREADABLE_BATCH, or 200 when nothing in it can be played.
+ */
+export async function encodeBatch(path: string, boundary: string): Promise<ArrayBuffer | number> {
+  let text: string = '';
+  try {
+    text = fs.readTextSync(path);
+  } catch (_e) {
+    return UNREADABLE_BATCH;
+  }
+  const segments: EncodedSegment[] = await encodeSegments(text.split('\n').filter((line: string) => line.length > 0));
+  return segments.length === 0 ? 200 : multipartBody(segments, boundary).buffer as ArrayBuffer;
 }

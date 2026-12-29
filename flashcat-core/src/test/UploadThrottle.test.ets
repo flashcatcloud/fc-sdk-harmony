@@ -64,6 +64,8 @@ class QueuePersistence implements UploadPersistence {
     this.deleted.push(batchId);
   }
 
+  setAside(_batch: Batch): void {}
+
   restoreBatch(_batch: Batch): void {
     // These tests only exercise the success path; nothing is ever restored.
   }
@@ -121,6 +123,8 @@ class EndlessPersistence implements UploadPersistence {
   deleteBatch(batchId: string): void {
     this.deleted.push(batchId);
   }
+
+  setAside(_batch: Batch): void {}
 
   restoreBatch(_batch: Batch): void {
   }

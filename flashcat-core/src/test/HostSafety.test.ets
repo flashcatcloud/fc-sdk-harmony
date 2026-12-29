@@ -34,6 +34,8 @@ class FlakyPersistence implements UploadPersistence {
     return null;
   }
   deleteBatch(_batchId: string): void {}
+  setAside(_batch: Batch): void {}
+
   restoreBatch(_batch: Batch): void {}
 }
 
@@ -53,6 +55,8 @@ class OneBatchPersistence implements UploadPersistence {
     return { batchId: 'b-1', path: '' };
   }
   deleteBatch(_batchId: string): void {}
+  setAside(_batch: Batch): void {}
+
   restoreBatch(batch: Batch): void {
     this.restored.push(batch.batchId);
   }
@@ -76,6 +80,8 @@ class EndlessBatches implements UploadPersistence {
     return { batchId: `b-${this.seq}`, path: '' };
   }
   deleteBatch(_batchId: string): void {}
+  setAside(_batch: Batch): void {}
+
   restoreBatch(_batch: Batch): void {}
 }
 

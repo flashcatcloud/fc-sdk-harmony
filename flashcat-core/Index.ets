@@ -16,7 +16,7 @@ export { Feature, FeatureScope, FeatureEventReceiver, EventWriter,
   SESSION_REPLAY_FEATURE_NAME } from './src/main/ets/api/feature/Feature';
 export { FlashcatContext, DeviceInfo, UserInfo, NetworkInfo } from './src/main/ets/api/context/FlashcatContext';
 // The SDK's own requests, off the app's main thread.
-export { BackgroundRequest, BackgroundResponse } from './src/main/ets/internal/upload/performRequest';
+export { BackgroundRequest, BackgroundResponse, UNREADABLE_BATCH } from './src/main/ets/internal/upload/performRequest';
 export { requestInBackground } from './src/main/ets/internal/upload/BackgroundRequest';
 export { DataWriter } from './src/main/ets/api/storage/DataWriter';
 // Largest serialized event (UTF-8 bytes) storage accepts; larger writes are refused.

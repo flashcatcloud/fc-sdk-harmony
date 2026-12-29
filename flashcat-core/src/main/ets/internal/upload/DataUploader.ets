@@ -4,12 +4,13 @@ import { Batch } from '../persistence/FilePersistenceStrategy';
 import { FlashcatLog } from '../FlashcatLog';
 import { SDK_VERSION } from '../Version';
 import { requestInBackground } from './BackgroundRequest';
-import { BackgroundResponse } from './performRequest';
+import { BackgroundResponse, UNREADABLE_BATCH } from './performRequest';
 
 export enum UploadStatus {
   SUCCESS,
   RETRY,   // transient (timeout / 408 / 429 / 5xx / network) — keep the batch, back off
-  DROP     // permanent (other 4xx) — discard the batch
+  DROP,    // permanent (other 4xx) — discard the batch
+  UNREADABLE // its file could not be read — keep it, go on with the others
 }
 
 export interface BatchUploader {
@@ -47,7 +48,6 @@ export class FeatureBatchUploader implements BatchUploader {
 
 const DEFAULT_SOURCE: string = 'harmony';
 const TIMEOUT_MS: number = 30000;
-
 
 /**
  * Sends a single NDJSON batch to the FlashCat intake.
@@ -125,9 +125,6 @@ export class DataUploader implements BatchUploader {
       batchFile: batch.path,
       timeoutMs: TIMEOUT_MS
     });
-    if (response.emptyBatch) {
-      return UploadStatus.DROP;
-    }
     if (response.code === 0) {
       FlashcatLog.e(`upload: POST ${this.trackPath} failed: ${response.error}`);
       return UploadStatus.RETRY; // network error
@@ -137,6 +134,9 @@ export class DataUploader implements BatchUploader {
   }
 
   static statusFor(code: number): UploadStatus {
+    if (code === UNREADABLE_BATCH) {
+      return UploadStatus.UNREADABLE;
+    }
     if (code >= 200 && code < 300) {
       return UploadStatus.SUCCESS;
     }

@@ -17,7 +17,7 @@ const processShim = {
   getStartRealtime() { return processShim.startRealtimeMs; }
 };
 // Runs the task in-thread, on copies of its arguments and with a copied result, as between
-// two threads: what cannot be copied rejects, an ArrayBuffer passed on its own is moved.
+// two threads: what cannot be copied rejects.
 // Counts executions so tests can tell the path.
 const taskpool = {
   executed: 0,

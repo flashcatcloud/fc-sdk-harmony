@@ -2,6 +2,7 @@ import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { SDK_VERSION } from '../main/ets/internal/Version';
 import { ConfigurationBuilder } from '../main/ets/config/Configuration';
 import { DataUploader, FeatureBatchUploader, UploadContext, UploadStatus } from '../main/ets/internal/upload/DataUploader';
+import { UNREADABLE_BATCH } from '../main/ets/internal/upload/performRequest';
 
 export default function dataUploaderTests(): void {
   describe('DataUploader', (): void => {
@@ -42,7 +43,7 @@ export default function dataUploaderTests(): void {
       );
     });
 
-    it('featureBatchUploaderSendsTheEventsAndReadsTheStatus', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
+    it('featureBatchUploaderSendsTheBatchFileAndReadsTheStatus', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
       async (): Promise<void> => {
         let sent: string = '';
         let code: number = 202;
@@ -55,6 +56,8 @@ export default function dataUploaderTests(): void {
         expect(sent).assertEqual('/b/batch-1');
         code = 0;
         expect(await uploader.upload(batch)).assertEqual(UploadStatus.RETRY);
+        code = UNREADABLE_BATCH;
+        expect(await uploader.upload(batch)).assertEqual(UploadStatus.UNREADABLE);
         code = 503;
         expect(await uploader.upload(batch)).assertEqual(UploadStatus.RETRY);
         code = 400;

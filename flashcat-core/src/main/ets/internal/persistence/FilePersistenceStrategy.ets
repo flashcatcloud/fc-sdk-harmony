@@ -74,6 +74,8 @@ export interface UploadPersistence {
   readNextBatch(): Batch | null;
   deleteBatch(batchId: string): void;
   restoreBatch(batch: Batch): void;
+  /** Restores a batch whose file could not be read, and passes over it until the other batches are done. */
+  setAside(batch: Batch): void;
 }
 
 /** One run of the native recovery of a directory, on a worker thread (fcRecoverStart). */
@@ -177,6 +179,8 @@ export class FilePersistenceStrategy implements UploadPersistence {
   private openFailed: boolean = false;
   // A force-rolled event was written: the next drain seals the segment first.
   private rollDue: boolean = false;
+  // Batches whose files could not be read (see setAside).
+  private readonly aside: Set<string> = new Set<string>();
   // Quota accounting without a stat per batch per drain: bytes per batch file
   // (plain or claimed), kept across drains and reconciled with each listing.
   private sizes: Map<string, number> = new Map<string, number>();
@@ -688,6 +692,9 @@ export class FilePersistenceStrategy implements UploadPersistence {
     }
     const names: string[] = listed.filter((n: string) => n.endsWith(BATCH_SUFFIX) && this.sizes.has(n)).sort();
     for (const originalName of names) {
+      if (this.aside.has(originalName)) {
+        continue;
+      }
       // Age out batches the intake would silently discard per-event anyway.
       const createdMs: number = FilePersistenceStrategy.batchCreatedMs(originalName);
       if (createdMs > 0 && (now - createdMs) > MAX_BATCH_RETENTION_MS) {
@@ -705,6 +712,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
       }
       return { batchId: name, originalBatchId: originalName, path: `${this.rootDir}/${name}` };
     }
+    this.aside.clear(); // tried again from the next drain on
     return null; // idle — silent to avoid per-tick spam
   }
 
@@ -723,6 +731,11 @@ export class FilePersistenceStrategy implements UploadPersistence {
     this.sizes.delete(batchId);
     this.sizes.delete(FilePersistenceStrategy.originalName(batchId));
     FilePersistenceStrategy.unlinkQuietly(`${this.rootDir}/${batchId}`);
+  }
+
+  setAside(batch: Batch): void {
+    this.restoreBatch(batch);
+    this.aside.add(batch.originalBatchId ?? FilePersistenceStrategy.originalName(batch.batchId));
   }
 
   restoreBatch(batch: Batch): void {

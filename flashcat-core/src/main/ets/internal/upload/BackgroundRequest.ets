@@ -17,7 +17,6 @@ export async function requestInBackground(request: BackgroundRequest): Promise<B
   try {
     return await taskpool.execute(requestTask, request) as BackgroundResponse;
   } catch (e) {
-    return { code: 0, body: '', header: {}, sentBytes: 0, emptyBatch: false,
-      error: e instanceof Error ? e.message : 'task not run' };
+    return { code: 0, body: '', header: {}, sentBytes: 0, error: e instanceof Error ? e.message : 'task not run' };
   }
 }

@@ -77,6 +77,8 @@ class FakePersistence implements UploadPersistence {
     this.deleted = batchId;
   }
 
+  setAside(_batch: Batch): void {}
+
   restoreBatch(batch: Batch): void {
     this.restored = batch.originalBatchId ?? batch.batchId;
   }
@@ -113,6 +115,8 @@ class QueuePersistence implements UploadPersistence {
   deleteBatch(batchId: string): void {
     this.deleted.push(batchId);
   }
+
+  setAside(_batch: Batch): void {}
 
   restoreBatch(batch: Batch): void {
     this.restored.push(batch.originalBatchId ?? batch.batchId);

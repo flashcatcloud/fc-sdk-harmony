@@ -8,7 +8,7 @@ const TIMEOUT_MS = 30000;
 // Reading, parsing and compressing a batch takes too long for the app's main thread.
 // A @Concurrent function reaches imports only, not what else its own file declares.
 @Concurrent
-async function encodeTask(path: string, boundary: string): Promise<ArrayBuffer | null> {
+async function encodeTask(path: string, boundary: string): Promise<ArrayBuffer | number> {
   return await encodeBatch(path, boundary);
 }
 
@@ -24,12 +24,12 @@ export class ReplayBatchSender {
     this.core = core;
   }
 
-  /** The HTTP status, or 0 when the request got no answer. */
+  /** The status as Feature.sendBatch answers it. */
   async send(path: string): Promise<number> {
     const boundary: string = `flashcat-${util.generateRandomUUID(false)}`;
-    const body: ArrayBuffer | null = await taskpool.execute(encodeTask, path, boundary) as ArrayBuffer | null;
-    if (body === null) {
-      return 200; // Nothing in it can be played: done with it.
+    const body: ArrayBuffer | number = await taskpool.execute(encodeTask, path, boundary) as ArrayBuffer | number;
+    if (typeof body === 'number') {
+      return body;
     }
     const intake: IntakeTarget = this.core.getIntakeTarget();
     const host: string = intake.host.endsWith('/') ? intake.host.substring(0, intake.host.length - 1) : intake.host;

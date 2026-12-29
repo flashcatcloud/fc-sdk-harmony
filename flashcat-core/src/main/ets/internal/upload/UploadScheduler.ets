@@ -200,6 +200,9 @@ export class UploadScheduler {
         } else {
           this.scheduleNext(0); // try the next batch immediately (no-op when stopped)
         }
+      } else if (status === UploadStatus.UNREADABLE) {
+        this.persistence.setAside(batch);
+        this.scheduleNext(0);
       } else {
         this.persistence.restoreBatch(batch);
         // RETRY: keep the batch, back off (capped at 60s). A failed cycle starts
@@ -291,6 +294,9 @@ export class UploadScheduler {
     const status: UploadStatus = await this.uploader.upload(batch);
     if (status === UploadStatus.SUCCESS || status === UploadStatus.DROP) {
       this.persistence.deleteBatch(batch.batchId);
+      return true;
+    } else if (status === UploadStatus.UNREADABLE) {
+      this.persistence.setAside(batch);
       return true;
     } else {
       this.persistence.restoreBatch(batch);

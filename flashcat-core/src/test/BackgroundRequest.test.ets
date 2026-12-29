@@ -3,7 +3,7 @@ import { http } from '@kit.NetworkKit';
 import { taskpool } from '@kit.ArkTS';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { requestInBackground } from '../main/ets/internal/upload/BackgroundRequest';
-import { BackgroundResponse } from '../main/ets/internal/upload/performRequest';
+import { BackgroundResponse, UNREADABLE_BATCH } from '../main/ets/internal/upload/performRequest';
 
 interface Sent {
   url: string;
@@ -95,9 +95,8 @@ export default function backgroundRequestTests(): void {
       expect(sent.length).assertEqual(1);
       expect(sent[0].options.extraData as string).assertEqual('{"a":1}\n{"b":2}');
       expect(answers[0].code).assertEqual(202);
-      expect(answers[1].emptyBatch).assertTrue(); // nothing to send: the batch is dropped
-      expect(answers[2].emptyBatch).assertFalse(); // not read this time: tried again
-      expect(answers[2].code).assertEqual(0);
+      expect(answers[1].code).assertEqual(200); // nothing to send: done with it
+      expect(answers[2].code).assertEqual(UNREADABLE_BATCH);
     });
 
     it('answersCodeZeroWhenNothingCameBack', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {

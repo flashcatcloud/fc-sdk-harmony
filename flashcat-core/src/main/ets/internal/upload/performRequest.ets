@@ -1,5 +1,5 @@
 import { http } from '@kit.NetworkKit';
-import { BusinessError, zlib } from '@kit.BasicServicesKit';
+import { zlib } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { completeLines } from '../persistence/completeLines';
@@ -7,13 +7,13 @@ import { completeLines } from '../persistence/completeLines';
 // Bodies below this size are sent uncompressed: the zlib header/dictionary
 // overhead outweighs the savings and the extra native call costs more than it saves.
 const COMPRESSION_MIN_CHARS: number = 512;
-// fileIo's code for an I/O error: this file will not be readable later either.
-const IO_ERROR: number = 13900005;
+/** The code answered for a batch file that could not be read: no request was made. */
+export const UNREADABLE_BATCH: number = -1;
 
 /** A request the SDK makes for itself. Only data: it is copied to the thread that runs it. */
 export interface BackgroundRequest {
   url: string;
-  /** POST with this body; GET when there is none. An ArrayBuffer is handed over: it is empty afterwards. */
+  /** POST with this body; GET when there is none. */
   body?: string | ArrayBuffer;
   header: Record<string, string>;
   /** POSTs the whole lines of this NDJSON file instead, zlib-compressed (Content-Encoding: deflate). */
@@ -24,15 +24,17 @@ export interface BackgroundRequest {
 }
 
 export interface BackgroundResponse {
-  /** The HTTP status, 0 when there was no answer; `error` then says why. */
+  /**
+   * The HTTP status, 0 when there was no answer; `error` then says why. For a
+   * `batchFile`, UNREADABLE_BATCH too, and 200 without a request when it holds
+   * nothing that can be sent.
+   */
   code: number;
   body: string;
   header: Record<string, string>;
   /** Size of the body sent, compressed if it was. */
   sentBytes: number;
   error: string;
-  /** `batchFile` holds nothing that can be sent; there was no request. */
-  emptyBatch: boolean;
 }
 
 /**
@@ -56,29 +58,23 @@ async function deflateText(text: string): Promise<ArrayBuffer | null> {
   }
 }
 
-/** The whole lines of a batch file, '' when there are none. */
-function readBatch(path: string): string {
-  try {
-    return completeLines(fs.readTextSync(path)).join('\n');
-  } catch (e) {
-    if ((e as BusinessError).code === IO_ERROR) {
-      return '';
-    }
-    throw e as Error;
-  }
-}
-
 /** Runs the request on the calling thread. Never rejects. */
 export async function performRequest(request: BackgroundRequest): Promise<BackgroundResponse> {
-  const answer: BackgroundResponse = { code: 0, body: '', header: {}, sentBytes: 0, error: '', emptyBatch: false };
+  const answer: BackgroundResponse = { code: 0, body: '', header: {}, sentBytes: 0, error: '' };
   let client: http.HttpRequest | null = null;
   try {
     const header: Record<string, string> = request.header;
     let body: string | ArrayBuffer | undefined = request.body;
     if (request.batchFile !== undefined) {
-      const text: string = readBatch(request.batchFile);
+      let text: string = '';
+      try {
+        text = completeLines(fs.readTextSync(request.batchFile)).join('\n');
+      } catch (_e) {
+        answer.code = UNREADABLE_BATCH;
+        return answer;
+      }
       if (text.length === 0) {
-        answer.emptyBatch = true;
+        answer.code = 200;
         return answer;
       }
       body = text;

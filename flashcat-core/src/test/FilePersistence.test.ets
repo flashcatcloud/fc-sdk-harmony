@@ -54,6 +54,22 @@ function batchCount(context: common.Context): number {
 
 export default function filePersistenceTests(): void {
   describe('FilePersistence', (): void => {
+    it('aBatchSetAsideIsKeptAndClaimedAfterTheOthers', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(fakeContext(), 'rum');
+      for (const marker of ['a', 'b', 'c']) {
+        writeBatch(persistence, eventLine(Date.now(), marker));
+      }
+      await recoveriesDone(persistence);
+      persistence.setAside(persistence.readNextBatch() as Batch); // 'a' could not be read
+      let order: string = '';
+      for (let batch: Batch | null = persistence.readNextBatch(); batch !== null; batch = persistence.readNextBatch()) {
+        order += JSON.parse(batchText(batch))['marker'];
+        persistence.deleteBatch(batch.batchId);
+      }
+      expect(order).assertEqual('bc');
+      expect(batchText(persistence.readNextBatch() as Batch).indexOf('"a"') > 0).assertTrue(); // the next drain
+    });
+
     it('migrationDropsEventsOlderThanRetentionWindow',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy =
