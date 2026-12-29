@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import storage from 'libflashcat_storage.so';
 import { FlashcatLog } from '../FlashcatLog';
+import { completeLines } from './completeLines';
 import { BatchSize } from '../../config/Batching';
 
 // A batch (and a segment) holds at most this many UTF-8 bytes of event lines.
@@ -51,8 +52,7 @@ const PENDING_RECOVERY_ATTEMPTS: number = 3;
 export interface Batch {
   batchId: string;   // the file name
   originalBatchId?: string;
-  data: string;      // NDJSON payload (one event per line)
-  eventCount: number;
+  path: string;      // NDJSON file (one event per line); read by the upload, off the caller's thread
 }
 
 /** What libflashcat_storage's append returns (fc_result). */
@@ -70,6 +70,7 @@ export interface UploadPersistence {
    * when it is due.
    */
   recovery(): Promise<void> | null;
+  /** Claims the oldest batch, without reading it. */
   readNextBatch(): Batch | null;
   deleteBatch(batchId: string): void;
   restoreBatch(batch: Batch): void;
@@ -498,7 +499,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
       const path: string = `${this.pendingDir}/${name}`;
       let migrated: boolean = true;
       try {
-        for (const line of FilePersistenceStrategy.completeLines(fs.readTextSync(path))) {
+        for (const line of completeLines(fs.readTextSync(path))) {
           const dateMs: number = FilePersistenceStrategy.eventDateMs(line);
           // unparseable → keep; a line larger than a batch can never be stored
           if ((dateMs === 0 || dateMs >= cutoffMs) && storage.fcAppend(writer, line) === AppendResult.NO_SPACE) {
@@ -702,19 +703,7 @@ export class FilePersistenceStrategy implements UploadPersistence {
       } catch (_claimErr) {
         continue; // lost the claim race — try the next candidate, don't abort the drain
       }
-      const path: string = `${this.rootDir}/${name}`;
-      try {
-        const data: string = fs.readTextSync(path);
-        const lines: string[] = FilePersistenceStrategy.completeLines(data);
-        if (lines.length === 0) {
-          this.deleteBatch(name);
-          continue;
-        }
-        return { batchId: name, originalBatchId: originalName, data: lines.join('\n'), eventCount: lines.length };
-      } catch (_e) {
-        this.restoreBatch({ batchId: name, originalBatchId: originalName, data: '', eventCount: 0 });
-        continue;
-      }
+      return { batchId: name, originalBatchId: originalName, path: `${this.rootDir}/${name}` };
     }
     return null; // idle — silent to avoid per-tick spam
   }
@@ -727,33 +716,6 @@ export class FilePersistenceStrategy implements UploadPersistence {
       this.enforceQuota();
     }
     return listed;
-  }
-
-  /**
-   * Splits batch data into complete NDJSON lines, dropping a torn trailing
-   * fragment. Sealed segments never hold one; a batch written by an earlier
-   * version (appended without a commit marker) can, and shipping it would make
-   * the intake reject the whole request and DROP up to 512 KB of good events.
-   */
-  static completeLines(data: string): string[] {
-    const lines: string[] = data.split('\n').filter((l: string) => l.length > 0);
-    if (lines.length === 0) {
-      return lines;
-    }
-    if (!data.endsWith('\n')) {
-      const last: string = lines[lines.length - 1];
-      let torn: boolean = true;
-      try {
-        JSON.parse(last);
-        torn = false;
-      } catch (_e) {
-        torn = true;
-      }
-      if (torn) {
-        lines.pop();
-      }
-    }
-    return lines;
   }
 
   deleteBatch(batchId: string): void {

@@ -1,4 +1,5 @@
-import { taskpool, util } from '@kit.ArkTS';
+import { util } from '@kit.ArkTS';
+import { fileIo as fs } from '@kit.CoreFileKit';
 import { zlib } from '@kit.BasicServicesKit';
 import { Segment } from './SegmentRecorder';
 
@@ -86,17 +87,8 @@ export async function encodeSegments(lines: string[]): Promise<EncodedSegment[]>
 }
 
 /** The multipart body of a stored batch, or null when nothing in it can be played. */
-async function encodeBatch(lines: string[], boundary: string): Promise<ArrayBuffer | null> {
+export async function encodeBatch(path: string, boundary: string): Promise<ArrayBuffer | null> {
+  const lines: string[] = fs.readTextSync(path).split('\n').filter((line: string) => line.length > 0);
   const segments: EncodedSegment[] = await encodeSegments(lines);
   return segments.length === 0 ? null : multipartBody(segments, boundary).buffer as ArrayBuffer;
-}
-
-@Concurrent
-async function encodeTask(lines: string[], boundary: string): Promise<ArrayBuffer | null> {
-  return await encodeBatch(lines, boundary);
-}
-
-/** encodeBatch in the task pool: parsing and compressing a batch takes too long for the app's main thread. */
-export async function encodeBatchInBackground(lines: string[], boundary: string): Promise<ArrayBuffer | null> {
-  return await taskpool.execute(encodeTask, lines, boundary) as ArrayBuffer | null;
 }

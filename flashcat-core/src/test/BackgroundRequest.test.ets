@@ -1,7 +1,9 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { http } from '@kit.NetworkKit';
 import { taskpool } from '@kit.ArkTS';
-import { BackgroundResponse, requestInBackground } from '../main/ets/internal/upload/BackgroundRequest';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { requestInBackground } from '../main/ets/internal/upload/BackgroundRequest';
+import { BackgroundResponse } from '../main/ets/internal/upload/performRequest';
 
 interface Sent {
   url: string;
@@ -34,16 +36,26 @@ async function answering(answer: () => Object, run: () => Promise<void>): Promis
   return sent;
 }
 
+let files: number = 0;
+
+function fileWith(text: string): string {
+  const path: string = `/tmp/flashcat-request-test-${Date.now()}-${files++}.ndjson`;
+  const file: fs.File = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
+  fs.writeSync(file.fd, text);
+  fs.closeSync(file);
+  return path;
+}
+
 export default function backgroundRequestTests(): void {
   describe('BackgroundRequest', (): void => {
-    it('postsACompressedBodyFromTheTaskPool', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+    it('postsABatchFileCompressedFromTheTaskPool', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       const pool: Record<string, number> = taskpool as Object as Record<string, number>;
       const before: number = pool['executed'];
       const text: string = '{"a":"中文"}\n'.repeat(500);
       let response: BackgroundResponse | null = null;
       const sent: Sent[] = await answering(() => ({ 'responseCode': 202, 'result': 'ok', 'header': { 'ETag': '"7"' } }),
         async (): Promise<void> => {
-          response = await requestInBackground({ url: 'https://h/p', header: { 'K': 'v' }, body: text, deflate: true, timeoutMs: 5 });
+          response = await requestInBackground({ url: 'https://h/p', header: { 'K': 'v' }, batchFile: fileWith(text), timeoutMs: 5 });
         });
       const got: BackgroundResponse = response!;
       expect(pool['executed']).assertEqual(before + 1);
@@ -71,6 +83,21 @@ export default function backgroundRequestTests(): void {
       expect(sent[0].options.method === http.RequestMethod.GET).assertTrue();
       expect(sent[0].options.maxLimit).assertEqual(9);
       expect((sent[0].options.header as Record<string, string>)['Content-Encoding'] === undefined).assertTrue();
+    });
+
+    it('sendsTheWholeLinesOfABatchFileOnly', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const answers: BackgroundResponse[] = [];
+      const sent: Sent[] = await answering(() => ({ 'responseCode': 202, 'result': '', 'header': {} }), async (): Promise<void> => {
+        for (const path of [fileWith('{"a":1}\n{"b":2}\n{"torn'), fileWith('{"torn'), '/tmp/flashcat-no-such-batch']) {
+          answers.push(await requestInBackground({ url: 'https://h/p', header: {}, batchFile: path, timeoutMs: 5 }));
+        }
+      });
+      expect(sent.length).assertEqual(1);
+      expect(sent[0].options.extraData as string).assertEqual('{"a":1}\n{"b":2}');
+      expect(answers[0].code).assertEqual(202);
+      expect(answers[1].emptyBatch).assertTrue(); // nothing to send: the batch is dropped
+      expect(answers[2].emptyBatch).assertFalse(); // not read this time: tried again
+      expect(answers[2].code).assertEqual(0);
     });
 
     it('answersCodeZeroWhenNothingCameBack', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {

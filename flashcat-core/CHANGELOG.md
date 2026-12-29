@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The SDK's own requests, and the encoding and compression of the batches they
+- The SDK's own requests, and the reading and compression of the batches they
   carry, run in the task pool. The first request of a process loads the network
   stack on the thread that makes it, about 30 ms that no longer fall on the main
   thread.

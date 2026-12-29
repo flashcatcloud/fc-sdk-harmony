@@ -3,7 +3,8 @@ import { intakeEndpoint } from '../../FlashcatSite';
 import { Batch } from '../persistence/FilePersistenceStrategy';
 import { FlashcatLog } from '../FlashcatLog';
 import { SDK_VERSION } from '../Version';
-import { BackgroundResponse, requestInBackground } from './BackgroundRequest';
+import { requestInBackground } from './BackgroundRequest';
+import { BackgroundResponse } from './performRequest';
 
 export enum UploadStatus {
   SUCCESS,
@@ -26,15 +27,15 @@ export type UploadContextProvider = () => UploadContext;
 
 /** A batch sent by its feature's own request (Feature.sendBatch). */
 export class FeatureBatchUploader implements BatchUploader {
-  private readonly send: (events: string[]) => Promise<number>;
+  private readonly send: (path: string) => Promise<number>;
 
-  constructor(send: (events: string[]) => Promise<number>) {
+  constructor(send: (path: string) => Promise<number>) {
     this.send = send;
   }
 
   async upload(batch: Batch): Promise<UploadStatus> {
     try {
-      const code: number = await this.send(batch.data.split('\n').filter((line: string) => line.length > 0));
+      const code: number = await this.send(batch.path);
       // No answer is a network error: kept for a later attempt.
       return code === 0 ? UploadStatus.RETRY : DataUploader.statusFor(code);
     } catch (e) {
@@ -47,9 +48,6 @@ export class FeatureBatchUploader implements BatchUploader {
 const DEFAULT_SOURCE: string = 'harmony';
 const TIMEOUT_MS: number = 30000;
 
-// Bodies below this size are sent uncompressed: the zlib header/dictionary
-// overhead outweighs the savings and the extra native call costs more than it saves.
-const COMPRESSION_MIN_CHARS: number = 512;
 
 /**
  * Sends a single NDJSON batch to the FlashCat intake.
@@ -124,15 +122,17 @@ export class DataUploader implements BatchUploader {
         'DD-API-KEY': this.configuration.clientToken,
         'User-Agent': `flashcat-sdk-harmony/${SDK_VERSION}`
       },
-      body: batch.data,
-      deflate: batch.data.length >= COMPRESSION_MIN_CHARS,
+      batchFile: batch.path,
       timeoutMs: TIMEOUT_MS
     });
+    if (response.emptyBatch) {
+      return UploadStatus.DROP;
+    }
     if (response.code === 0) {
       FlashcatLog.e(`upload: POST ${this.trackPath} failed: ${response.error}`);
       return UploadStatus.RETRY; // network error
     }
-    FlashcatLog.d(`upload: POST ${this.trackPath} -> ${response.code} (${response.sentBytes}/${batch.data.length} bytes)`);
+    FlashcatLog.d(`upload: POST ${this.trackPath} -> ${response.code} (${response.sentBytes} bytes)`);
     return DataUploader.statusFor(response.code);
   }
 

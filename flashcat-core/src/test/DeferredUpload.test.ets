@@ -43,14 +43,11 @@ class RejectingThenRecordingWorkClient implements DeferredUploadWorkSchedulerCli
 class TestBatch implements Batch {
   batchId: string;
   originalBatchId?: string;
-  data: string;
-  eventCount: number;
+  path: string = '';
 
-  constructor(batchId: string, originalBatchId: string, data: string, eventCount: number) {
+  constructor(batchId: string, originalBatchId: string) {
     this.batchId = batchId;
     this.originalBatchId = originalBatchId;
-    this.data = data;
-    this.eventCount = eventCount;
   }
 }
 
@@ -245,7 +242,7 @@ export default function deferredUploadTests(): void {
 
   describe('UploadSchedulerClaims', (): void => {
     it('restoresClaimedBatchOnRetry', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-      const batch: Batch = new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson', '{"type":"view"}', 1);
+      const batch: Batch = new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson');
       const persistence = new FakePersistence(batch);
       const uploader: BatchUploader = new FakeUploader(UploadStatus.RETRY);
       const scheduler = new UploadScheduler(persistence, uploader, 5000);
@@ -257,7 +254,7 @@ export default function deferredUploadTests(): void {
     });
 
     it('deletesClaimedBatchOnSuccess', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
-      const batch: Batch = new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson', '{"type":"view"}', 1);
+      const batch: Batch = new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson');
       const persistence = new FakePersistence(batch);
       const uploader: BatchUploader = new FakeUploader(UploadStatus.SUCCESS);
       const scheduler = new UploadScheduler(persistence, uploader, 5000);
@@ -270,8 +267,8 @@ export default function deferredUploadTests(): void {
 
     it('drainsMultipleClaimedBatchesForWork', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       const batches: Array<Batch> = [
-        new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson', '{"type":"view"}', 1),
-        new TestBatch('batch-2.ndjson.uploading', 'batch-2.ndjson', '{"type":"error"}', 1)
+        new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson'),
+        new TestBatch('batch-2.ndjson.uploading', 'batch-2.ndjson')
       ];
       const persistence = new QueuePersistence(batches);
       const uploader: BatchUploader = new FakeUploader(UploadStatus.SUCCESS);
@@ -287,8 +284,8 @@ export default function deferredUploadTests(): void {
 
     it('stopsWorkDrainAfterRetry', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
       const batches: Array<Batch> = [
-        new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson', '{"type":"view"}', 1),
-        new TestBatch('batch-2.ndjson.uploading', 'batch-2.ndjson', '{"type":"error"}', 1)
+        new TestBatch('batch-1.ndjson.uploading', 'batch-1.ndjson'),
+        new TestBatch('batch-2.ndjson.uploading', 'batch-2.ndjson')
       ];
       const persistence = new QueuePersistence(batches);
       const uploader: BatchUploader = new FakeUploader(UploadStatus.RETRY);

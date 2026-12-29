@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Batches are encoded, compressed and sent off the main thread.
+- Batches are read, encoded, compressed and sent off the main thread.
 
 ## 0.10.2
 

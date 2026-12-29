@@ -25,13 +25,10 @@ function delay(ms: number): Promise<void> {
 class TestBatch implements Batch {
   batchId: string;
   originalBatchId?: string;
-  data: string;
-  eventCount: number;
+  path: string = '';
 
   constructor(batchId: string) {
     this.batchId = batchId;
-    this.data = '{"type":"view"}';
-    this.eventCount = 1;
   }
 }
 

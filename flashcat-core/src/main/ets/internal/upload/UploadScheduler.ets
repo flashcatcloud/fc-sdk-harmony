@@ -178,7 +178,7 @@ export class UploadScheduler {
         this.scheduleNext(this.baseDelayMs);
         return;
       }
-      FlashcatLog.d(`drain: uploading batch ${batch.batchId} (${batch.eventCount} events)`);
+      FlashcatLog.d(`drain: uploading batch ${batch.batchId}`);
       const status: UploadStatus = await this.uploader.upload(batch);
       // Finalizing starts here; a delete that fails must not hand a delivered
       // batch back (it would be uploaded twice).
@@ -287,7 +287,7 @@ export class UploadScheduler {
     if (batch === null) {
       return false;
     }
-    FlashcatLog.d(`work.drain: uploading batch ${batch.batchId} (${batch.eventCount} events)`);
+    FlashcatLog.d(`work.drain: uploading batch ${batch.batchId}`);
     const status: UploadStatus = await this.uploader.upload(batch);
     if (status === UploadStatus.SUCCESS || status === UploadStatus.DROP) {
       this.persistence.deleteBatch(batch.batchId);

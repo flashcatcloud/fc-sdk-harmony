@@ -50,7 +50,7 @@ class OneBatchPersistence implements UploadPersistence {
       return null;
     }
     this.given = true;
-    return { batchId: 'b-1', data: '{}', eventCount: 1 } as Object as Batch;
+    return { batchId: 'b-1', path: '' };
   }
   deleteBatch(_batchId: string): void {}
   restoreBatch(batch: Batch): void {
@@ -73,7 +73,7 @@ class EndlessBatches implements UploadPersistence {
 
   readNextBatch(): Batch | null {
     this.seq += 1;
-    return { batchId: `b-${this.seq}`, data: '{}', eventCount: 1 } as Object as Batch;
+    return { batchId: `b-${this.seq}`, path: '' };
   }
   deleteBatch(_batchId: string): void {}
   restoreBatch(_batch: Batch): void {}

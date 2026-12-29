@@ -13,6 +13,12 @@ import { EventWriter, Feature, FeatureScope } from '../main/ets/api/feature/Feat
 import { FlashcatContext } from '../main/ets/api/context/FlashcatContext';
 import { UploadScheduler } from '../main/ets/internal/upload/UploadScheduler';
 import { BatchUploader, UploadStatus } from '../main/ets/internal/upload/DataUploader';
+import { completeLines } from '../main/ets/internal/persistence/completeLines';
+
+/** What an upload of the batch reads. */
+function batchText(batch: Batch): string {
+  return completeLines(fs.readTextSync(batch.path)).join('\n');
+}
 
 let dirSeq: number = 0;
 // Every files dir the tests create, removed once they are done.
@@ -48,7 +54,7 @@ async function drainMarkers(persistence: FilePersistenceStrategy): Promise<strin
     if (batch === null) {
       break;
     }
-    for (const line of batch.data.split('\n')) {
+    for (const line of batchText(batch).split('\n')) {
       markers.push((JSON.parse(line) as Record<string, Object>)['marker'] as string);
     }
     persistence.deleteBatch(batch.batchId);
@@ -72,7 +78,7 @@ class RecordingUploader implements BatchUploader {
   readonly markers: string[] = [];
 
   async upload(batch: Batch): Promise<UploadStatus> {
-    for (const line of batch.data.split('\n')) {
+    for (const line of batchText(batch).split('\n')) {
       this.markers.push((JSON.parse(line) as Record<string, Object>)['marker'] as string);
     }
     return UploadStatus.SUCCESS;
@@ -401,8 +407,8 @@ export default function segmentStorageTests(): void {
 
         await recoveriesDone(persistence);
         const batch: Batch | null = persistence.readNextBatch();
-        expect(batch !== null && batch.eventCount === 51).assertTrue();
-        const markers: string[] = (batch as Batch).data.split('\n')
+        expect(batch !== null && batchText(batch).split('\n').length === 51).assertTrue();
+        const markers: string[] = batchText(batch as Batch).split('\n')
           .map((line: string) => (JSON.parse(line) as Record<string, Object>)['marker'] as string);
         let ordered: boolean = markers[0] === 'before';
         for (let i: number = 0; i < 50; i++) {
@@ -500,7 +506,7 @@ export default function segmentStorageTests(): void {
         expect(persistence.write(event('next'), true)).assertTrue();
         await recoveriesDone(persistence);
         const batch: Batch | null = persistence.readNextBatch();
-        expect(batch !== null && batch.eventCount === 1 && batch.data.length === MAX_EVENT_BYTES - 1).assertTrue();
+        expect(batch !== null && batchText(batch).length === MAX_EVENT_BYTES - 1).assertTrue();
       });
     it('constructionReadsNothingAndRecoversOffTheCallingThread',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
@@ -629,7 +635,7 @@ export default function segmentStorageTests(): void {
         const bytes: number = left.reduce((sum: number, n: string) => sum + fs.statSync(`${rumDir(context)}/${n}`).size, 0);
         expect(bytes <= MAX_TOTAL_BYTES).assertTrue();
         expect(bytes > MAX_TOTAL_BYTES - MAX_EVENT_BYTES).assertTrue(); // only the oldest went
-        expect(batch !== null && batch.data.indexOf('"b4"') >= 0).assertTrue(); // the oldest one kept
+        expect(batch !== null && batchText(batch).indexOf('"b4"') >= 0).assertTrue(); // the oldest one kept
         persistence.deleteBatch((batch as Batch).batchId);
         expect((await drainMarkers(persistence)).join(',')).assertEqual('b5,b6,b7,b8,b9,b10,b11,dead');
       });
@@ -743,7 +749,7 @@ export default function segmentStorageTests(): void {
         const drainSome = (): boolean => {
           for (let batch: Batch | null = extension.readNextBatch(); batch !== null;
             batch = extension.readNextBatch()) {
-            for (const line of batch.data.split('\n')) {
+            for (const line of batchText(batch).split('\n')) {
               got.push((JSON.parse(line) as Record<string, Object>)['marker'] as string);
             }
             extension.deleteBatch(batch.batchId);

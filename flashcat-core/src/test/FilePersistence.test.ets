@@ -3,6 +3,12 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { FilePersistenceStrategy, Batch } from '../main/ets/internal/persistence/FilePersistenceStrategy';
 import { recoveriesDone } from './SegmentFiles';
+import { completeLines } from '../main/ets/internal/persistence/completeLines';
+
+/** What an upload of the batch reads. */
+function batchText(batch: Batch): string {
+  return completeLines(fs.readTextSync(batch.path)).join('\n');
+}
 
 let dirSeq: number = 0;
 
@@ -25,7 +31,7 @@ async function readAllBatches(persistence: FilePersistenceStrategy): Promise<str
     if (batch === null) {
       break;
     }
-    all += batch.data + '\n';
+    all += batchText(batch) + '\n';
     persistence.deleteBatch(batch.batchId);
   }
   return all;
@@ -117,8 +123,8 @@ export default function filePersistenceTests(): void {
         const batch: Batch | null = persistence.readNextBatch();
         expect(batch !== null).assertTrue();
         if (batch !== null) {
-          expect(batch.data.indexOf('good') >= 0).assertTrue();
-          expect(batch.data.indexOf('torn')).assertEqual(-1);
+          expect(batchText(batch).indexOf('good') >= 0).assertTrue();
+          expect(batchText(batch).indexOf('torn')).assertEqual(-1);
         }
       });
 

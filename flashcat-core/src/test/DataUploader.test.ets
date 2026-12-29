@@ -44,23 +44,22 @@ export default function dataUploaderTests(): void {
 
     it('featureBatchUploaderSendsTheEventsAndReadsTheStatus', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
       async (): Promise<void> => {
-        let sent: string[] = [];
+        let sent: string = '';
         let code: number = 202;
-        const uploader: FeatureBatchUploader = new FeatureBatchUploader((events: string[]): Promise<number> => {
-          sent = events;
+        const uploader: FeatureBatchUploader = new FeatureBatchUploader((path: string): Promise<number> => {
+          sent = path;
           return Promise.resolve(code);
         });
-        const batch = { batchId: 'batch-1', data: '{"a":1}\n{"b":2}\n', eventCount: 2 };
+        const batch = { batchId: 'batch-1', path: '/b/batch-1' };
         expect(await uploader.upload(batch)).assertEqual(UploadStatus.SUCCESS);
-        expect(sent.length).assertEqual(2);
-        expect(sent[1]).assertEqual('{"b":2}');
+        expect(sent).assertEqual('/b/batch-1');
         code = 0;
         expect(await uploader.upload(batch)).assertEqual(UploadStatus.RETRY);
         code = 503;
         expect(await uploader.upload(batch)).assertEqual(UploadStatus.RETRY);
         code = 400;
         expect(await uploader.upload(batch)).assertEqual(UploadStatus.DROP);
-        const failing: FeatureBatchUploader = new FeatureBatchUploader((_events: string[]): Promise<number> =>
+        const failing: FeatureBatchUploader = new FeatureBatchUploader((_path: string): Promise<number> =>
           Promise.reject(new Error('boom')));
         expect(await failing.upload(batch)).assertEqual(UploadStatus.RETRY);
       });
