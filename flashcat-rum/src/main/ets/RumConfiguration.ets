@@ -28,6 +28,8 @@ export class RumConfiguration {
   readonly vitalsUpdateFrequency: VitalsUpdateFrequency;
   /** A main-thread task that takes longer than this is a long task; 0 turns them off. Default 100. */
   readonly longTaskThresholdMs: number;
+  /** Keep the replay of a session that reports an error, whatever the replay sample rate. Default false. */
+  readonly sessionReplayOnError: boolean;
 
   constructor(
     applicationId: string,
@@ -43,7 +45,8 @@ export class RumConfiguration {
     sessionOnError: boolean = false,
     trackActiveDevices: boolean = true,
     vitalsUpdateFrequency: VitalsUpdateFrequency = DEFAULT_VITALS_UPDATE_FREQUENCY,
-    longTaskThresholdMs: number = DEFAULT_LONG_TASK_THRESHOLD_MS
+    longTaskThresholdMs: number = DEFAULT_LONG_TASK_THRESHOLD_MS,
+    sessionReplayOnError: boolean = false
   ) {
     this.applicationId = applicationId;
     this.sessionSampleRate = sessionSampleRate;
@@ -59,6 +62,7 @@ export class RumConfiguration {
     this.trackActiveDevices = trackActiveDevices;
     this.vitalsUpdateFrequency = vitalsUpdateFrequency;
     this.longTaskThresholdMs = longTaskThresholdMs;
+    this.sessionReplayOnError = sessionReplayOnError;
   }
 }
 
@@ -77,6 +81,7 @@ export class RumConfigurationBuilder {
   private remoteConfigurationEnabled: boolean = false;
   private beforeSampling: BeforeSamplingCallback | null = null;
   private sessionOnError: boolean = false;
+  private sessionReplayOnError: boolean = false;
   private trackActiveDevices: boolean = true;
   private vitalsUpdateFrequency: VitalsUpdateFrequency = DEFAULT_VITALS_UPDATE_FREQUENCY;
   private longTaskThresholdMs: number = DEFAULT_LONG_TASK_THRESHOLD_MS;
@@ -103,6 +108,12 @@ export class RumConfigurationBuilder {
     return this;
   }
 
+  /**
+   * Start and stop views automatically for `router` pages and for the
+   * destinations of a `Navigation` (`NavDestination`). Off by default. A
+   * destination's view is named after its route name; its parameters are never
+   * read. See `FlashcatRum.startViewTracking`.
+   */
   setTrackNavigation(enabled: boolean): RumConfigurationBuilder {
     this.trackNavigation = enabled;
     return this;
@@ -216,6 +227,33 @@ export class RumConfigurationBuilder {
   }
 
   /**
+   * Keep the Session Replay of a session that reports an error, whatever the
+   * replay sample rate drew for it. Off by default. Needs Session Replay
+   * enabled; its sample rate can be 0, to keep the replays of errors only.
+   *
+   * A session the replay rate drew is recorded in full, as ever. For any other
+   * session RUM keeps, the last minute of its replay is held in memory: its
+   * first error (one the event mapper keeps) stores that minute, and the
+   * session is recorded from there on. A session kept by `setSessionOnError` is
+   * covered too, its replay leaving with its events. A session that ends
+   * without an error uploads no replay, unless `setForcedSession` released
+   * one that `setSessionOnError` was holding. What is held is lost when the process
+   * is killed before the error is seen: a native crash or a freeze has no
+   * replay unless the session errored earlier. An uncaught ArkTS exception has.
+   *
+   * Every session RUM keeps then pays what reading the screen costs (see the
+   * Session Replay README). A rate the `beforeSampling` hook sets to 0 turns
+   * this off for that session.
+   *
+   * With remote configuration enabled, the console's `sessionReplayOnError`
+   * overrides this value for the sessions drawn after it arrives.
+   */
+  setSessionReplayOnError(enabled: boolean): RumConfigurationBuilder {
+    this.sessionReplayOnError = enabled;
+    return this;
+  }
+
+  /**
    * How often the memory and CPU of the app are sampled while it is in the
    * foreground, for the view that is open: `view.memory_average` /
    * `view.memory_max` (bytes), `view.cpu_ticks_count` /
@@ -292,7 +330,8 @@ export class RumConfigurationBuilder {
       this.sessionOnError,
       this.trackActiveDevices,
       this.vitalsUpdateFrequency,
-      this.longTaskThresholdMs
+      this.longTaskThresholdMs,
+      this.sessionReplayOnError
     );
   }
 }

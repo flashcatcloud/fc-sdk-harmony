@@ -4,6 +4,7 @@ import {
   SESSION_REPLAY_FEATURE_NAME, TrackingConsent
 } from '@flashcatcloud/core';
 import { SessionReplayConfiguration } from '../SessionReplayConfiguration';
+import { HeldReplay } from './HeldReplay';
 import { RumView, Segment, SegmentRecorder } from './SegmentRecorder';
 import { ReplayBatchSender } from './ReplayBatchSender';
 import { uiContextOnceLoaded, WindowRecorder } from './WindowRecorder';
@@ -40,6 +41,7 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   private inBackground: boolean = false;
   private readonly configuration: SessionReplayConfiguration;
   private readonly segments: SegmentRecorder;
+  private readonly held: HeldReplay = new HeldReplay();
   private readonly windows: Map<Object, WindowRecorder | null> = new Map<Object, WindowRecorder | null>();
   // The replay draw of each RUM session, made once per session.
   private sampledSessionId: string = '';
@@ -53,28 +55,69 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.configuration = configuration;
     const sender: ReplayBatchSender = new ReplayBatchSender(core);
     this.sendBatch = (events: string[]): Promise<number> => sender.send(events);
-    this.segments = new SegmentRecorder(() => this.currentView(), (segment: Segment) => this.write(segment),
-      (sessionId: string) => this.onSessionRecorded(sessionId));
+    this.segments = new SegmentRecorder(() => this.currentView(),
+      (segment: Segment, onError: boolean) => this.keep(segment, onError),
+      (view: RumView) => this.onSessionRecorded(view));
   }
 
   /** The first screen of a session is recorded: from now on RUM says its events have a replay. */
-  private onSessionRecorded(sessionId: string): void {
-    this.core.updateFeatureContext(this.name, { 'recorded_session_id': sessionId });
+  private onSessionRecorded(view: RumView): void {
+    this.held.clear(); // of an earlier session, which ended without an error
+    if (view.onError) {
+      this.core.updateFeatureContext(this.name, { 'error_session_id': view.sessionId });
+      if (!this.isReleased(view.sessionId)) {
+        return; // no replay to speak of until the session errors
+      }
+    }
+    this.core.updateFeatureContext(this.name, { 'recorded_session_id': view.sessionId });
     // The current view was reported before that.
     this.core.getFeature(RUM_FEATURE_NAME)?.sendEvent({ 'type': 'session_replay_started' });
+  }
+
+  /** Stores a segment, or holds it while its session has not reported the error it is recorded for. */
+  private keep(segment: Segment, onError: boolean): void {
+    if (onError && !this.isReleased(segment.session['id'])) {
+      this.held.hold(segment);
+    } else {
+      this.write(segment, true);
+    }
+  }
+
+  private isReleased(sessionId: string): boolean {
+    return this.rumContext()?.['session.replay_released'] === sessionId;
+  }
+
+  /**
+   * RUM: the session reported its error (see ReplayOnError in the RUM module,
+   * which marks the session released once this returns).
+   */
+  private release(sessionId: string): void {
+    this.segments.flush(); // up to the error: held with the rest
+    const held: Segment[] = this.held.take(sessionId);
+    if (held.length === 0) {
+      return;
+    }
+    // On disk now, uploaded at the usual pace: an outage that hits every client at once must not
+    // have them all send a minute of replay at that instant.
+    held.forEach((segment: Segment) => this.write(segment, false));
+    this.core.updateFeatureContext(this.name, { 'recorded_session_id': sessionId });
+  }
+
+  private rumContext(): Record<string, Object> | undefined {
+    return this.core.getContext().featureContext[RUM_FEATURE_NAME];
   }
 
   /**
    * Stores a segment: the core uploads it from disk, so it survives the app
    * being killed or offline, and follows tracking consent like any event.
    */
-  private write(segment: Segment): void {
+  private write(segment: Segment, uploadNow: boolean): void {
     const scope: FeatureScope | null = this.core.getFeature(this.name);
     if (scope === null) {
       return;
     }
     scope.withWriteContext((_context: FlashcatContext, writer: EventWriter) => {
-      if (!writer.write(segment as Object as Record<string, Object>, true)) {
+      if (!writer.write(segment as Object as Record<string, Object>, uploadNow)) {
         FlashcatLog.d(`replay: segment not stored (${segment.records_count} records)`);
       }
     });
@@ -128,8 +171,13 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
       this.segments.flush();
       return;
     }
+    if (type === 'session_replay_release') {
+      this.release(event['session_id'] as string);
+      return;
+    }
     if (type === 'consent_revoked' || type === 'data_cleared') {
       this.segments.discard();
+      this.held.clear();
       return;
     }
     const context: Object | undefined = event['context'];
@@ -190,22 +238,24 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     if (this.core.getTrackingConsent() === TrackingConsent.NOT_GRANTED) {
       return null;
     }
-    const rum: Record<string, Object> | undefined = this.core.getContext().featureContext['rum'];
+    const rum: Record<string, Object> | undefined = this.rumContext();
     if (rum === undefined) {
       return null;
     }
     const applicationId: string = (rum['application.id'] as string) ?? '';
     const sessionId: string = (rum['session.id'] as string) ?? '';
     const viewId: string = (rum['view.id'] as string) ?? '';
-    // A session kept only because it errored is not one the app chose to record.
-    const sampled: boolean = rum['session.sampled'] === true && rum['session.sampled_for_error'] !== true;
-    if (applicationId.length === 0 || sessionId.length === 0 || viewId.length === 0 || !sampled) {
+    if (applicationId.length === 0 || sessionId.length === 0 || viewId.length === 0 || rum['session.sampled'] !== true) {
       return null;
     }
     if (sessionId !== this.sampledSessionId) {
       this.sampledSessionId = sessionId;
       this.sessionRecorded = isSessionRecorded(sessionId, this.configuration.replaySampleRate);
     }
-    return this.sessionRecorded ? { applicationId, sessionId, viewId } : null;
+    // A session kept only because it errored is not one the app chose to record.
+    if (this.sessionRecorded && rum['session.sampled_for_error'] !== true) {
+      return { applicationId, sessionId, viewId, onError: false };
+    }
+    return rum['session.replay_on_error'] === true ? { applicationId, sessionId, viewId, onError: true } : null;
   }
 }

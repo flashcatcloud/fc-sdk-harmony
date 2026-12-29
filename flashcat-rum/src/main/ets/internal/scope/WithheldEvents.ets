@@ -3,6 +3,7 @@ import {
 } from '@flashcatcloud/core';
 import { util } from '@kit.ArkTS';
 import { LastViewSnapshot } from '../LastViewSnapshot';
+import { isErrorOf, ReplayOnError } from './ReplayOnError';
 
 /**
  * How much history a withheld session keeps: an error session shows the minute
@@ -199,9 +200,10 @@ export class WithheldEventBuffer {
    * view document the mapper dropped is still the error the session is kept for.
    *
    * `lateError` is an error too large to have been held; it goes out as the last
-   * of the errors. Returns whether storage accepted it.
+   * of the errors. Returns whether storage accepted it. `withReplay`: the replay
+   * held for this session leaves with it.
    */
-  release(writer: EventWriter, nowMs: number, sessionId: string, lateError: string | null = null): boolean {
+  release(writer: EventWriter, nowMs: number, sessionId: string, withReplay: boolean, lateError: string | null = null): boolean {
     this.prune(nowMs);
     const views: HeldView[] = [];
     this.views.forEach((view: HeldView) => {
@@ -228,7 +230,11 @@ export class WithheldEventBuffer {
     for (let i: number = 0; i < ordered.length; i++) {
       // One batch, uploaded as soon as the last event is in. A write storage
       // refuses is gone, as it is for a collected session: nothing retries it.
-      if (writer.write(JSON.parse(ordered[i]) as Record<string, Object>, i === ordered.length - 1)) {
+      const event: Record<string, Object> = JSON.parse(ordered[i]) as Record<string, Object>;
+      if (withReplay) {
+        ReplayOnError.mark(event);
+      }
+      if (writer.write(event, i === ordered.length - 1)) {
         persisted += 1;
         if (i === lateErrorIndex) {
           lateErrorPersisted = true;
@@ -555,7 +561,7 @@ export class WithholdingFeatureScope implements FeatureScope {
       return false;
     }
     const bytes: number = ENCODER.encodeInto(line).byteLength;
-    if (!this.isOwnError(event)) {
+    if (!isErrorOf(event, this.sessionId)) {
       return buffer.hold(event, line, bytes, Date.now());
     }
     if (WithheldEventBuffer.storageRefuses(bytes)) {
@@ -573,20 +579,19 @@ export class WithholdingFeatureScope implements FeatureScope {
       this.hasError = true;
       this.cancelTimer();
       this.buffer = null;
-      return buffer.release(writer, Date.now(), this.sessionId, line);
+      return this.releaseTo(writer, buffer, line);
     }
     this.hasError = true;
     this.scheduleRelease(buffer);
     return buffer.hold(event, line, bytes, Date.now());
   }
 
-  private isOwnError(event: Record<string, Object>): boolean {
-    if (event['type'] !== 'error') {
-      return false;
-    }
-    const session: Object | undefined = event['session'];
-    return typeof session === 'object' && session !== null
-      && (session as Record<string, Object>)['id'] === this.sessionId;
+  /** The events held, then the replay held with them. */
+  private releaseTo(writer: EventWriter, buffer: WithheldEventBuffer, lateError: string | null): boolean {
+    const accepted: boolean = buffer.release(writer, Date.now(), this.sessionId,
+      ReplayOnError.isHeld(this.core.getContext(), this.sessionId), lateError);
+    ReplayOnError.release(this.core, this.sessionId);
+    return accepted;
   }
 
   private scheduleRelease(buffer: WithheldEventBuffer): void {
@@ -608,7 +613,7 @@ export class WithholdingFeatureScope implements FeatureScope {
     this.cancelTimer();
     this.buffer = null;
     this.delegate.withWriteContext((_context: FlashcatContext, writer: EventWriter) => {
-      buffer.release(writer, Date.now(), this.sessionId);
+      this.releaseTo(writer, buffer, null);
     });
   }
 

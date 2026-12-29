@@ -14,7 +14,7 @@ export interface RumMonitor {
   /**
    * Mark the open view as loaded now: its `view.loading_time` becomes the time
    * since the view started. Without `overwrite`, a value an earlier call set is
-   * kept. For `router` pages tracked by `startViewTracking`, the SDK measures
+   * kept. For pages tracked by `startViewTracking`, the SDK measures
    * the first frame after the page is shown; a value set here replaces that
    * measurement. Ignored when no view is open. Same as Android's
    * `addViewLoadingTime(overwrite)`.

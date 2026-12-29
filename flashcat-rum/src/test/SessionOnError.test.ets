@@ -40,7 +40,7 @@ function testContext(): FlashcatContext {
     version: '1.0.0',
     bundleId: 'com.example.demo',
     source: 'harmony',
-    sdkVersion: '0.10.1',
+    sdkVersion: '0.10.2',
     device: {
       brand: 'HUAWEI', model: 'Pura', osName: 'HarmonyOS', osVersion: 'NEXT',
       apiVersion: 18, deviceType: 'phone'
@@ -52,7 +52,7 @@ function testContext(): FlashcatContext {
   };
 }
 
-class FakeCore implements SdkCore {
+export class FakeCore implements SdkCore {
   readonly name: string = 'test';
   readonly featureContext: Record<string, Object> = {};
   readonly settings: Map<string, string> = new Map<string, string>();
@@ -61,6 +61,8 @@ class FakeCore implements SdkCore {
   /** What getFeature hands out: the RUM scope (storage commands included) and the crash feature. */
   rumScope: CapturingScope | null = null;
   crashScope: FakeCrashScope | null = null;
+  /** The Session Replay feature on the bus, when a test needs one. */
+  replayScope: FeatureScope | null = null;
   /** What getContext reports for this launch: change them to model an app update or a sign-out. */
   appVersion: string = '1.0.0';
   user: UserInfo = {};
@@ -75,6 +77,9 @@ class FakeCore implements SdkCore {
     }
     if (featureName === 'crash') {
       return this.crashScope;
+    }
+    if (featureName === 'session-replay') {
+      return this.replayScope;
     }
     return null;
   }
@@ -126,7 +131,7 @@ class FakeCore implements SdkCore {
 }
 
 /** Records what reaches storage, and which writes asked for an upload. */
-class CapturingScope implements FeatureScope {
+export class CapturingScope implements FeatureScope {
   readonly written: Array<Record<string, Object>> = [];
   readonly flushes: boolean[] = [];
   /** Storage's per-event size limit: a larger event is refused, as the core's persistence refuses it. */
@@ -357,7 +362,7 @@ function waitPast(ms: number): void {
   }
 }
 
-function raw(kind: string, timestampMs: number, key?: string): RumRawEvent {
+export function raw(kind: string, timestampMs: number, key?: string): RumRawEvent {
   const e: RumRawEvent = { kind, attributes: {}, timestampMs };
   if (key !== undefined) {
     e.key = key;
@@ -365,13 +370,13 @@ function raw(kind: string, timestampMs: number, key?: string): RumRawEvent {
   return e;
 }
 
-function startView(app: RumApplicationScope, atMs: number, key: string = 'home'): void {
+export function startView(app: RumApplicationScope, atMs: number, key: string = 'home'): void {
   const e: RumRawEvent = raw('startView', atMs, key);
   e.name = key;
   app.handleEvent(e);
 }
 
-function addError(app: RumApplicationScope, atMs: number, message: string = 'boom'): void {
+export function addError(app: RumApplicationScope, atMs: number, message: string = 'boom'): void {
   const e: RumRawEvent = raw('addError', atMs);
   e.errorMessage = message;
   e.errorSource = 'source';
@@ -396,7 +401,7 @@ function sampleRateOf(event: Record<string, Object>): Object | undefined {
   return configuration === undefined ? undefined : configuration['session_sample_rate'];
 }
 
-function newStore(core: FakeCore): RemoteConfigStore {
+export function newStore(core: FakeCore): RemoteConfigStore {
   return new RemoteConfigStore(core, RemoteConfigStore.buildStoreKey(core.getContext(), 'https://intake.example.com', 'app-1'));
 }
 
@@ -834,7 +839,7 @@ export default function sessionOnErrorTests(): void {
         replayCrash(core, replay);
         monitor.releaseScheduledWithheld();
         expect(scope.written.length).assertEqual(2); // the standalone session only
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
         expect(core.featureContext['session.id']).assertEqual(current);
         for (const e of scope.written) {
           expect(sessionOf(e)['id'] === current).assertFalse();
@@ -1029,7 +1034,7 @@ export default function sessionOnErrorTests(): void {
         replayCrash(core, failed);
         expect(failed['delivered'] === true).assertFalse();
         expect(scope.written.length).assertEqual(0);
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
         // The next attempt lands, whole.
         scope.rejectAbove = Number.MAX_SAFE_INTEGER;
         const retried: Record<string, Object> = launchCrash(Date.now() - 5000);
@@ -1078,7 +1083,7 @@ export default function sessionOnErrorTests(): void {
         expect((errors[0]['date'] as number) >= before).assertTrue();
         expect((errors[0]['context'] as Record<string, Object>)['crash.crashed_at_ms']).assertEqual(crashedAtMs);
         expect(sessionOf(errors[0])['id'] === core.featureContext['session.id']).assertFalse();
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
       });
 
     it('aCrashOfASessionWithoutAViewIsCountedOnce',
@@ -2586,6 +2591,41 @@ export default function sessionOnErrorTests(): void {
         expect(typeOf('', (): void => fireUnhandledRejection('plain refusal'))).assertUndefined();
       });
 
+    it('onlyACrashThePolicyKeepsTheProcessAliveThroughSaysSo',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The one error an uncaught exception writes, with the crash feature answering in `policy`
+        // ('' = no crash feature, where RUM reports the crash itself and exits).
+        const reported = (policy: string): Record<string, Object> => {
+          const core: FakeCore = new FakeCore();
+          if (policy.length > 0) {
+            core.crashScope = new FakeCrashScope(core);
+            core.crashScope.policy = policy;
+          }
+          const scope: CapturingScope = new CapturingScope();
+          const monitor: DefaultRumMonitor = featureWith(core, scope, 100, false);
+          monitor.startView('home', 'home');
+          fireUnhandledException(CRASH_TEXT);
+          const errors: Array<Record<string, Object>> = scope.ofType('error');
+          expect(errors.length).assertEqual(1);
+          return errors[0];
+        };
+        const isCrash = (event: Record<string, Object>): Object =>
+          (event['error'] as Record<string, Object>)['is_crash'];
+        const marker = (event: Record<string, Object>): Object | undefined =>
+          ((event['context'] ?? {}) as Record<string, Object>)['crash.kept_alive'];
+
+        const continued: Record<string, Object> = reported('report_and_continue');
+        expect(isCrash(continued)).assertEqual(true);
+        expect(marker(continued)).assertEqual(true);
+        // Negative controls: a crash that ends the process, and an exception that is not a crash.
+        const exiting: Record<string, Object> = reported('');
+        expect(isCrash(exiting)).assertEqual(true);
+        expect(marker(exiting)).assertUndefined();
+        const observed: Record<string, Object> = reported('observe_only');
+        expect(isCrash(observed)).assertEqual(false);
+        expect(marker(observed)).assertUndefined();
+      });
+
     it('typesAReportedCrashWithTheTypeTheCrashFeatureGaveIt',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         const typeOf = (crash: Record<string, Object>): Object | undefined => {
@@ -3248,7 +3288,7 @@ export default function sessionOnErrorTests(): void {
         const scope: CapturingScope = new CapturingScope();
         const monitor: DefaultRumMonitor = featureWith(core, scope, 0, true);
         const sessionId: string = sessionWithoutView(monitor, core);
-        expect(monitor.isWithholding()).assertTrue();
+        expect(monitor.awaitsError()).assertTrue();
         fireUnhandledException(CRASH_TEXT);
         const view: Record<string, Object> = lastLaunchView(scope);
         expect(sessionOf(view)['id']).assertEqual(sessionId);

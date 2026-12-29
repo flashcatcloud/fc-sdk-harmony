@@ -22,7 +22,7 @@ type Click = (event: Object, node?: Object) => void;
 function testContext(): FlashcatContext {
   return {
     env: 'prod', variant: '', service: 'svc', version: '1.0.0', bundleId: 'com.example.demo',
-    source: 'harmony', sdkVersion: '0.10.1',
+    source: 'harmony', sdkVersion: '0.10.2',
     device: {
       brand: 'HUAWEI', model: 'Pura', osName: 'HarmonyOS', osVersion: 'NEXT', apiVersion: 22, deviceType: 'phone'
     },
@@ -292,7 +292,7 @@ export default function tapTrackingTests(): void {
       const monitor: DefaultRumMonitor = monitorOn(scope);
       monitor.holdTap('Button');
       monitor.getCurrentSessionId((_id: string | undefined): void => {});
-      monitor.isWithholding();
+      monitor.awaitsError();
       monitor.addAction(RumActionType.TAP, 'login');
       await wait(AFTER_HOLD_MS);
       expect(scope.taps()).assertEqual('login@Home');

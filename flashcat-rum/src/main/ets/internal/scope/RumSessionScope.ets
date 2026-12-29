@@ -7,6 +7,7 @@ import { StartupType } from '../startup/AppLaunchTracker';
 import { writeMapped } from '../RumEventMapperHolder';
 import { DrawnConfiguration } from '../remoteconfig/RemoteConfigStore';
 import { WithholdingFeatureScope } from './WithheldEvents';
+import { ReplayOnError, ReplayOnErrorScope } from './ReplayOnError';
 import { VitalsCollector } from '../vitals/VitalsCollector';
 import { LastViewSnapshot } from '../LastViewSnapshot';
 
@@ -85,7 +86,8 @@ export class RumSessionScope implements RumScope {
     this.sampledOnError = !drawn && draw.sessionOnError;
     this.sampled = drawn || this.sampledOnError;
     this.withheld = this.sampledOnError ? new WithholdingFeatureScope(featureScope, core, this.sessionId) : null;
-    this.featureScope = this.withheld ?? featureScope;
+    this.featureScope = this.withheld ??
+      (draw.sessionReplayOnError ? new ReplayOnErrorScope(featureScope, core, this.sessionId) : featureScope);
     this.draw = draw;
     const update: Record<string, Object> = {};
     // Session Replay files its segments under the application too.
@@ -98,6 +100,8 @@ export class RumSessionScope implements RumScope {
     // Kept only because it errored, not drawn: what a crash of this session records
     // as `session.sampled` false.
     update['session.sampled_for_error'] = this.sampledOnError;
+    // For Session Replay: hold the replay of this session until it errors, see ReplayOnError.
+    update['session.replay_on_error'] = draw.sessionReplayOnError;
     this.core.updateFeatureContext('rum', update);
     // The same for a fault the next launch reports (native crash, freeze): it is this
     // session's from now on, with this draw, even before the session has a view.
@@ -117,6 +121,10 @@ export class RumSessionScope implements RumScope {
     if (event.kind === 'openLaunchView') {
       this.openLaunchView(event);
       return this;
+    }
+    if (event.kind === 'markCrash' && this.withheld === null) {
+      // The error itself is written by the next launch, when the replay held here is gone.
+      ReplayOnError.release(this.core, this.sessionId);
     }
     if (this.isExpired(event.timestampMs)) {
       // A crash counts in this session only if it had a view to count it on; a
@@ -481,6 +489,11 @@ export class RumSessionScope implements RumScope {
   /** Kept on error and not released yet: the backend has no session under this id so far. */
   isWithholding(): boolean {
     return this.withheld !== null && this.withheld.isWithholding();
+  }
+
+  /** Whether an error decides what is kept of this session: its events, or its replay. */
+  awaitsError(): boolean {
+    return this.isWithholding() || (this.sampled && this.draw.sessionReplayOnError);
   }
 
   /** Whether the settings this session was drawn under are exactly these. */

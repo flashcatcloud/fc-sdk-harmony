@@ -27,6 +27,7 @@ export class RumApplicationScope implements RumScope {
   private readonly applicationId: string;
   private readonly sampleRate: number;
   private readonly sessionOnError: boolean;
+  private readonly sessionReplayOnError: boolean;
   private session: RumSessionScope | null = null;
   // View active when the previous session expired, restarted (once) in the
   // replacement session. Held here — not on the session — because a session
@@ -65,7 +66,8 @@ export class RumApplicationScope implements RumScope {
     beforeSampling: BeforeSamplingCallback | null = null,
     onSessionStarted: (() => void) | null = null,
     sessionOnError: boolean = false,
-    collector: VitalsCollector | null = null
+    collector: VitalsCollector | null = null,
+    sessionReplayOnError: boolean = false
   ) {
     this.collector = collector;
     this.featureScope = featureScope;
@@ -73,6 +75,7 @@ export class RumApplicationScope implements RumScope {
     this.applicationId = applicationId;
     this.sampleRate = sampleRate;
     this.sessionOnError = sessionOnError;
+    this.sessionReplayOnError = sessionReplayOnError;
     this.remoteConfig = remoteConfig;
     this.beforeSampling = beforeSampling;
     this.onSessionStarted = onSessionStarted;
@@ -241,6 +244,11 @@ export class RumApplicationScope implements RumScope {
     return this.session !== null && this.session.isWithholding();
   }
 
+  /** Whether an error decides what is kept of the running session. */
+  awaitsError(): boolean {
+    return this.session !== null && this.session.awaitsError();
+  }
+
   /** The app may be going away: a release the session has earned leaves now. */
   releaseScheduledWithheld(): void {
     if (this.session !== null) {
@@ -319,23 +327,25 @@ export class RumApplicationScope implements RumScope {
    * have the console weight one debugging visitor as thirty-three sessions.
    */
   private carried(resolved: DrawnConfiguration): DrawnConfiguration {
-    return this.forced ? new DrawnConfiguration(0, FORCED_SAMPLE_RATE) : resolved;
+    return this.forced ? new DrawnConfiguration(0, FORCED_SAMPLE_RATE, false, resolved.sessionReplayOnError) : resolved;
   }
 
   /**
    * The settings a draw would use right now: `rate` (the console's, or the init
-   * value), the console's `sessionOnError` over the init one, and the app's hook
+   * value), the console's switches over the init ones, and the app's hook
    * with the last word on the rate. A rate the hook sets to 0 switches
-   * `sessionOnError` off too: the hook's contract is that 0 never collects, and
-   * the switch must not quietly turn that into "collect on error". A rate it
-   * leaves alone keeps the switch.
+   * them off too: the hook's contract is that 0 never collects, and
+   * a switch must not quietly turn that into "collect on error". A rate it
+   * leaves alone keeps them.
    */
   private resolve(rate: number, stored: RemoteConfigValues | null): DrawnConfiguration {
     const override: number | null = this.askBeforeSampling(rate, stored);
     const publishedOnError: boolean | null = stored !== null ? stored.sessionOnError : null;
     const onError: boolean = override === 0 ? false : (publishedOnError ?? this.sessionOnError);
+    const publishedReplayOnError: boolean | null = stored !== null ? stored.sessionReplayOnError : null;
+    const replayOnError: boolean = override === 0 ? false : (publishedReplayOnError ?? this.sessionReplayOnError);
     const version: number = stored !== null && stored.version !== null ? stored.version : 0;
-    return new DrawnConfiguration(version, override ?? rate, onError);
+    return new DrawnConfiguration(version, override ?? rate, onError, replayOnError);
   }
 
   /**

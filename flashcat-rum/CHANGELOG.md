@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.2
+
+- A crash reported under `JsCrashPolicy.REPORT_AND_CONTINUE` carries the attribute
+  `crash.kept_alive: true`: the SDK left the app running. Use it to tell these
+  crashes from the ones that ended the app. They still count as crashes; a crash
+  reported by an earlier version does not carry it.
+- `setSessionReplayOnError(true)` keeps the Session Replay of the sessions that
+  report an error, from a minute before it, whatever the replay sample rate; off
+  by default. Its views carry `session.sampled_for_error_replay`. The console's
+  `sessionReplayOnError` overrides it when remote configuration is enabled.
+- `setTrackNavigation(true)` starts and stops a view for each destination of a
+  `Navigation` (`NavDestination`), as it did for `router` pages only. The view is
+  named after the destination's route name, and its first frame sets
+  `view.loading_time`. The option stays off by default. **An app that already
+  turned it on and uses `Navigation` reports more views after the upgrade**; if it
+  also calls `startView` for its destinations, remove those calls, or each one is
+  reported twice.
+
 ## 0.10.1
 
 - Main-thread janks are no longer reported as errors, so they no longer count in
