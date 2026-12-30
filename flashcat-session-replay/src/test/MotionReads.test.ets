@@ -1,7 +1,7 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { UIContext } from '@kit.ArkUI';
 import { MOTION_FILTERS, MotionReads, Showing } from '../main/ets/internal/MotionReads';
-import { isMotionRead, MAX_MOTION_READS, ScreenSink, SETTLE_MS, WindowRecorder } from '../main/ets/internal/WindowRecorder';
+import { ScreenSink, WindowRecorder } from '../main/ets/internal/WindowRecorder';
 import {
   buildScreen, InspectorNode, Screen, SESSION_REPLAY_HIDDEN, TextAndInputPrivacy, Wireframe
 } from '../main/ets/internal/WireframeBuilder';
@@ -36,7 +36,7 @@ class FakeWindow implements ScreenSink {
   private readonly ticker: number;
   moving: boolean = true;
 
-  constructor() {
+  constructor(maxMotionReads?: number) {
     const ui: UIContext = {
       getUIObserver: () => ({
         on: (type: string, callback: () => void): void => {
@@ -61,7 +61,7 @@ class FakeWindow implements ScreenSink {
         return JSON.stringify(windowOf([node('Text', 5, 0, attrs)]));
       }
     } as Object as UIContext;
-    this.recorder = new WindowRecorder(ui, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS, this);
+    this.recorder = new WindowRecorder(ui, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS, this, maxMotionReads);
     this.recorder.start();
     this.ticker = setInterval(() => {
       if (this.moving) {
@@ -162,24 +162,46 @@ export default function motionReadsTests(): void {
     });
 
     it('showsNoLabelOrStateOfAnotherItemsRecycledNode', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const row = (y: number, full: boolean): InspectorNode[] => [
-        node('Button', 5, y, full ? { 'label': 'Buy 1', 'backgroundColor': '#FF445566' } as Record<string, Object> : {}),
-        node('Checkbox', 6, y + 20, full ? { 'select': 'true' } as Record<string, Object> : {}),
-        node('Text', 7, y + 40, { 'content': full ? 'Row 1' : 'Row 9' } as Record<string, Object>)];
-      const drawnIn = (container: string, y: number): string => {
-        const reads: MotionReads = new MotionReads(() => SHOWN);
-        reads.remember(windowOf([node(container, 1, 0, {}, row(0, true))]));
-        const list: InspectorNode = node(container, 1, 0, {}, row(y, false));
-        list.$rect = '[0.00, 0.00],[100.00,900.00]';
-        const moved: InspectorNode = windowOf([list]);
-        reads.complete(moved);
-        return `${draw(moved).filter((w: Wireframe) => w.type === 'shape').length}:${textsOf(draw(moved))}`;
+      // The attributes only a full read gives, and the one text a motion read does.
+      const controls = (full: boolean): InspectorNode[] => {
+        const of = (attrs: Record<string, Object>): Record<string, Object> => full ? attrs : {};
+        return [
+          node('Button', 11, 0, of({ 'label': 'Buy', 'backgroundColor': '#FF445566' })),
+          node('Select', 12, 20, of({ 'value': 'Option' })),
+          node('Search', 13, 40, of({ 'value': 'Query' })),
+          node('TextInput', 14, 60, of({ 'text': 'Typed' })),
+          node('TextArea', 15, 80, of({ 'placeholder': 'Hint' })),
+          node('Checkbox', 16, 100, of({ 'select': 'true' })),
+          node('Radio', 17, 120, of({ 'checked': 'true' })),
+          node('Toggle', 18, 140, of({ 'type': 'ToggleType.Switch', 'isOn': 'true' })),
+          node('Slider', 19, 160, of({ 'constructor': '{"value":"50"}' })),
+          node('Progress', 20, 180, of({ 'type': 'ProgressType.Linear', 'value': '50' })),
+          node('Text', 21, 200, { 'content': full ? 'Row 1' : 'Row 9' })
+        ];
       };
-      // Moved in a list: the button keeps its box only, the check box waits for the full read.
-      expect(drawnIn('List', 100)).assertEqual('1:Row 9');
-      // Where they were, or in a container that keeps its nodes, they are still the same.
-      expect(drawnIn('List', 0)).assertEqual('2:Buy 1,\u2713,Row 9');
-      expect(drawnIn('Scroll', 100)).assertEqual('2:Buy 1,\u2713,Row 9');
+      // As apps nest them, with every node where it was: another item may have taken its exact place.
+      const windowWith = (container: string, full: boolean): InspectorNode => {
+        const list: InspectorNode = node(container, 1, 0, {}, [node('ListItem', 2, 0, {}, [node('Row', 3, 0, {}, controls(full))])]);
+        list.$rect = '[0.00, 0.00],[100.00,900.00]';
+        return windowOf([list]);
+      };
+      const drawnIn = (container: string): Wireframe[] => {
+        const reads: MotionReads = new MotionReads(() => SHOWN);
+        reads.remember(windowWith(container, true));
+        const moved: InspectorNode = windowWith(container, false);
+        reads.complete(moved);
+        return draw(moved);
+      };
+      ['List', 'Grid', 'WaterFlow', 'Swiper'].forEach((container: string) => {
+        const drawn: Wireframe[] = drawnIn(container);
+        expect(textsOf(drawn).split(',').filter((t: string) => t.length > 0).join()).assertEqual('Row 9');
+        // The button's box is all that is left of the controls.
+        expect(drawn.filter((w: Wireframe) => w.type === 'shape').map((w: Wireframe) => w.y).join()).assertEqual('0');
+      });
+      // A container that keeps its nodes.
+      const kept: Wireframe[] = drawnIn('Scroll');
+      expect(textsOf(kept)).assertEqual('Buy,Option,Query,Typed,Hint,\u2713,\u2713,Row 9');
+      expect([140, 160, 180].every((y: number) => kept.some((w: Wireframe) => w.y >= y && w.y < y + 20))).assertTrue();
     });
 
     it('asksForWhatHidingNeeds', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -224,13 +246,12 @@ export default function motionReadsTests(): void {
       w.close();
     });
 
-    it('readsAScreenThatNeverSettlesInFullNowAndThen', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      expect(isMotionRead(10000, 9990, 0)).assertTrue();
-      expect(isMotionRead(10000, 9990, MAX_MOTION_READS - 1)).assertTrue();
-      expect(isMotionRead(10000, 9990, MAX_MOTION_READS)).assertFalse();
-      // Settled, or a clock set back.
-      expect(isMotionRead(10000, 10000 - SETTLE_MS, 0)).assertFalse();
-      expect(isMotionRead(10000, 10001, 0)).assertFalse();
-    });
+    it('readsAScreenThatNeverSettlesInFullNowAndThen', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
+      async (): Promise<void> => {
+        const w: FakeWindow = new FakeWindow(2);
+        await w.until(4);
+        expect(w.reads).assertEqual('FMMF');
+        w.close();
+      });
   });
 }

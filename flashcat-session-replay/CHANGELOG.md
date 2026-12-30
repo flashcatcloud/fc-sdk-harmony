@@ -9,8 +9,9 @@
 - While the screen scrolls or animates, only the places and texts of its components
   are read, which blocks the main thread for a fraction of the time. Until the
   screen settles, or for a few seconds when it does not, a component that first
-  appears during the motion shows without its colours and font, and buttons, check
-  boxes and inputs scrolled in a list without their label or state.
+  appears during the motion shows without its colours and font. Inside a list, grid
+  or swiper, buttons and inputs show without their text, and check boxes, switches
+  and sliders are left out.
 
 ## 0.10.2
 

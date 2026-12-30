@@ -29,7 +29,7 @@ const CAPTURE_INTERVAL_MS = 100;
 const CAPTURE_COST_FACTOR = 10;
 // How many reads in a row may be motion reads: a screen that never settles (an
 // animation that loops) is still read in full this often.
-export const MAX_MOTION_READS = 4;
+const MAX_MOTION_READS = 4;
 
 /**
  * How long to wait before reading the screen, 0 to read it now: until it has
@@ -45,15 +45,6 @@ export function captureDelay(now: number, lastDrawMs: number, pendingSinceMs: nu
     ? Math.min(SETTLE_MS - quiet, MAX_WAIT_MS - waited) : 0;
   const owed: number = Math.min(gapMs, Math.max(0, lastCaptureMs + gapMs - now));
   return Math.max(settling, owed);
-}
-
-/**
- * Whether a read made now is a motion read (see MotionReads): the screen is still being drawn, and
- * no full read is due after `motionReads` motion reads in a row.
- */
-export function isMotionRead(now: number, lastDrawMs: number, motionReads: number): boolean {
-  const quiet: number = now - lastDrawMs;
-  return quiet >= 0 && quiet < SETTLE_MS && motionReads < MAX_MOTION_READS;
 }
 
 // How soon to look again at a window the app has not put a page in yet: twice as long each time, up to the maximum.
@@ -99,6 +90,7 @@ export class WindowRecorder {
   private readonly sink: ScreenSink;
   private readonly overlays: OverlayLayers;
   private readonly motion: MotionReads;
+  private readonly maxMotionReads: number;
   // Motion reads since the last full one.
   private motionReads: number = 0;
   private timer: number = -1;
@@ -109,12 +101,14 @@ export class WindowRecorder {
   // The quiet time owed after the last capture.
   private gapMs: number = CAPTURE_INTERVAL_MS;
 
-  constructor(ui: UIContext, privacy: TextAndInputPrivacy, sink: ScreenSink) {
+  constructor(ui: UIContext, privacy: TextAndInputPrivacy, sink: ScreenSink,
+    maxMotionReads: number = MAX_MOTION_READS) {
     this.ui = ui;
     this.observer = ui.getUIObserver();
     this.privacy = privacy;
     this.sink = sink;
     this.overlays = new OverlayLayers(layersIn(ui));
+    this.maxMotionReads = maxMotionReads;
     this.motion = new MotionReads(showingIn(ui));
   }
 
@@ -202,9 +196,10 @@ export class WindowRecorder {
         this.lastCaptureMs = started;
         return;
       }
-      // A view's first screen is read in full.
-      const moving: boolean = isMotionRead(started, this.lastDrawMs, this.motionReads) && this.motion.isReady() &&
-        !this.sink.needsScreen();
+      const quiet: number = started - this.lastDrawMs;
+      // Still being drawn, and neither a view's first screen nor a full read is due.
+      const moving: boolean = quiet >= 0 && quiet < SETTLE_MS && this.motionReads < this.maxMotionReads &&
+        this.motion.isReady() && !this.sink.needsScreen();
       this.motionReads = moving ? this.motionReads + 1 : 0;
       const root = JSON.parse(this.ui.getFilteredInspectorTree(moving ? MOTION_FILTERS : INSPECTOR_FILTERS)) as InspectorNode;
       if (moving) {

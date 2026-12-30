@@ -29,16 +29,16 @@ const RECYCLING_TYPES = new Set<string>(['List', 'Grid', 'WaterFlow', 'Swiper'])
  * Completes the trees read with MOTION_FILTERS while the screen moves: a node
  * seen in the last full read looks as it did then, at the place and with the text
  * it has now. One that was not has only its place and text until the next full read.
- * So has a control (a button, a check box, an input) that moved inside a list: its
- * node may be another item's by now, whose label or state must not be shown for this one.
+ * So has a control (a button, a check box, an input) inside a list: its node may be
+ * another item's by now, whose label or state must not be shown for this one.
  *
  * Whether a node shows is asked anew for every node: a text the app has hidden
  * must not be recorded because it was visible a second ago, or because it is new.
  */
 export class MotionReads {
   private readonly showingOf: ShowingOf;
-  // The nodes of the last full read, by id.
-  private nodes: Map<number, InspectorNode> = new Map<number, InspectorNode>();
+  // Of the last full read, by node id.
+  private attributes: Map<number, Record<string, Object>> = new Map<number, Record<string, Object>>();
 
   constructor(showingOf: ShowingOf) {
     this.showingOf = showingOf;
@@ -46,15 +46,15 @@ export class MotionReads {
 
   /** Whether there is a full read to complete from. */
   isReady(): boolean {
-    return this.nodes.size > 0;
+    return this.attributes.size > 0;
   }
 
-  /** Keeps the nodes of a full read, in place of the earlier ones. */
+  /** Keeps the attributes of a full read, in place of the earlier ones. */
   remember(root: InspectorNode): void {
     this.clear();
     const visit = (node: InspectorNode): void => {
       if (node.$ID !== undefined && node.$ID >= 0) {
-        this.nodes.set(node.$ID, node);
+        this.attributes.set(node.$ID, node.$attrs ?? {});
       }
       node.$children?.forEach(visit);
     };
@@ -63,7 +63,7 @@ export class MotionReads {
 
   /** Forgets the last full read: the screen may change unseen from here on. */
   clear(): void {
-    this.nodes = new Map<number, InspectorNode>();
+    this.attributes = new Map<number, Record<string, Object>>();
   }
 
   /** Completes a tree read with MOTION_FILTERS, in place. */
@@ -73,21 +73,20 @@ export class MotionReads {
 
   /** `recycled`: whether it is inside a container that recycles its items' nodes. */
   private completeNode(node: InspectorNode, recycled: boolean): void {
-    const known: InspectorNode | undefined = node.$ID === undefined ? undefined : this.nodes.get(node.$ID);
+    const known: Record<string, Object> | undefined = node.$ID === undefined ? undefined : this.attributes.get(node.$ID);
     const type: string = node.$type ?? '';
-    const sameItem: boolean = known !== undefined && (!recycled || known.$rect === node.$rect);
     const showing: Showing | undefined = node.$ID === undefined || node.$ID < 0 ? undefined : this.showingOf(node.$ID);
     if (showing === undefined || !showing.visible || showing.opacity === 0 ||
-      (!sameItem && STATEFUL_TYPES.has(type))) {
+      ((known === undefined || recycled) && STATEFUL_TYPES.has(type))) {
       // Not shown, or not known to be: left out with all it holds.
       node.$attrs = { 'visibility': 'Visibility.Hidden' } as Record<string, Object>;
       node.$children = undefined;
       return;
     }
     const all: Record<string, Object> = {};
-    const before: Record<string, Object> = known?.$attrs ?? {};
+    const before: Record<string, Object> = known ?? {};
     Object.keys(before).forEach((key: string) => {
-      if (sameItem || !CONTROL_TEXTS.has(key)) {
+      if (!recycled || !CONTROL_TEXTS.has(key)) {
         all[key] = before[key];
       }
     });
