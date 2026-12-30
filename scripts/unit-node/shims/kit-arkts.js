@@ -17,10 +17,17 @@ const processShim = {
   getPastCpuTime() { return processShim.pastCpuMs; },
   getStartRealtime() { return processShim.startRealtimeMs; }
 };
-// Runs the task in-thread; counts executions so tests can tell the path.
+// Runs the task in-thread, on copies of its arguments and with a copied result, as between
+// two threads: what cannot be copied rejects.
+// Counts executions so tests can tell the path.
 const taskpool = {
   executed: 0,
-  execute(fn, ...args) { taskpool.executed += 1; return Promise.resolve().then(() => fn(...args)); }
+  async execute(fn, ...args) {
+    taskpool.executed += 1;
+    const copies = structuredClone(args);
+    await null;
+    return structuredClone(await fn(...copies));
+  }
 };
 // @ohos.buffer subset: byteLength over node's Buffer, which encodes a lone
 // surrogate as the 3-byte replacement character as the device does.

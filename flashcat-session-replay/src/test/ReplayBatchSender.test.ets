@@ -1,5 +1,5 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
-import { EncodedSegment, encodeSegments, multipartBody } from '../main/ets/internal/ReplayBatchSender';
+import { EncodedSegment, encodeSegments, multipartBody } from '../main/ets/internal/ReplayEncoding';
 import { isSessionRecorded } from '../main/ets/internal/SessionReplayFeature';
 
 function segmentLine(start: number): string {

@@ -35,7 +35,7 @@ export function isSessionRecorded(sessionId: string, sampleRate: number): boolea
  */
 export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   readonly name: string = SESSION_REPLAY_FEATURE_NAME;
-  readonly sendBatch: (events: string[]) => Promise<number>;
+  readonly sendBatch: (path: string) => Promise<number>;
   private readonly core: SdkCore;
   // Between app_background and app_foreground: a new window does not resume recording then.
   private inBackground: boolean = false;
@@ -54,7 +54,7 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.core = core;
     this.configuration = configuration;
     const sender: ReplayBatchSender = new ReplayBatchSender(core);
-    this.sendBatch = (events: string[]): Promise<number> => sender.send(events);
+    this.sendBatch = (path: string): Promise<number> => sender.send(path);
     this.segments = new SegmentRecorder(() => this.currentView(),
       (segment: Segment, onError: boolean) => this.keep(segment, onError),
       (view: RumView) => this.onSessionRecorded(view));

@@ -25,13 +25,10 @@ function delay(ms: number): Promise<void> {
 class TestBatch implements Batch {
   batchId: string;
   originalBatchId?: string;
-  data: string;
-  eventCount: number;
+  path: string = '';
 
   constructor(batchId: string) {
     this.batchId = batchId;
-    this.data = '{"type":"view"}';
-    this.eventCount = 1;
   }
 }
 
@@ -66,6 +63,8 @@ class QueuePersistence implements UploadPersistence {
   deleteBatch(batchId: string): void {
     this.deleted.push(batchId);
   }
+
+  setAside(_batch: Batch): void {}
 
   restoreBatch(_batch: Batch): void {
     // These tests only exercise the success path; nothing is ever restored.
@@ -124,6 +123,8 @@ class EndlessPersistence implements UploadPersistence {
   deleteBatch(batchId: string): void {
     this.deleted.push(batchId);
   }
+
+  setAside(_batch: Batch): void {}
 
   restoreBatch(_batch: Batch): void {
   }
