@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- RUM events carry `build_version`, the `versionCode` of the app. It tells apart builds that
-  share one version. A crash reported at the next launch keeps the build that crashed, even
-  if the app was updated in between.
+- RUM events carry `build_version`, the `versionCode` of the app, when it is available. It
+  tells apart builds that share one version. A crash reported at the next launch carries the
+  build that crashed, and no `build_version` when that build is not known.
 
 ## 0.10.3
 

@@ -23,6 +23,7 @@ import eventAssemblyTests from './EventAssembly.test';
 import replayOnErrorTests from './ReplayOnError.test';
 import tapTrackingTests from './TapTracking.test';
 import pageViewsTests from './PageViews.test';
+import deviceFieldsTests from './DeviceFields.test';
 
 export default function testsuite(): void {
   crashReportTests();
@@ -47,6 +48,7 @@ export default function testsuite(): void {
   customTimingTests();
   eventAssemblyTests();
   tapTrackingTests();
+  deviceFieldsTests();
   describe('flashcat-rum', (): void => {
     it('defaultMonitorIsNoOp', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const monitor = GlobalRumMonitor.get();
