@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.3
 
 - The remote configuration and the active-device report are requested off the main thread.
 
