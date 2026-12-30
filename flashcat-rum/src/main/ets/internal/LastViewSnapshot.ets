@@ -33,7 +33,7 @@ import { process } from '@kit.ArkTS';
  * warning loses at most that delay of view updates.
  *
  * Next to the view, the file holds the session the process is in (SessionRecord):
- * its id, whether it is collected and how it was drawn. A fault leaves no trace of
+ * its id, the app version and build it runs in, whether it is collected and how it was drawn. A fault leaves no trace of
  * which session it happened in when no view of that session reached the file yet
  * (a fault during launch, or right after a session renewal) or when the session
  * writes no views at all (not sampled). The record says it: it is written at once,
@@ -63,6 +63,9 @@ export interface SessionRecord {
   startedAtMs: number;
   /** When the session ended (expiry noticed, stopSession), 0 while it runs. */
   endedAtMs: number;
+  /** The app version and build number of the process, absent when unknown or when the file does not say. */
+  version?: string;
+  buildVersion?: string;
 }
 
 /**
@@ -205,7 +208,7 @@ export class LastViewSnapshot {
     const record: Record<string, Object> = { 'pid': process.pid, 'written_at': Date.now() };
     const session: SessionRecord | null = LastViewSnapshot.session;
     if (session !== null) {
-      record['session'] = {
+      const recorded: Record<string, Object> = {
         'id': session.id,
         'sampled': session.sampled,
         'sampled_for_error': session.sampledForError,
@@ -214,7 +217,14 @@ export class LastViewSnapshot {
         'session_on_error': session.sessionOnError,
         'started_at': session.startedAtMs,
         'ended_at': session.endedAtMs
-      } as Record<string, Object>;
+      };
+      if (session.version !== undefined) {
+        recorded['version'] = session.version;
+      }
+      if (session.buildVersion !== undefined) {
+        recorded['build_version'] = session.buildVersion;
+      }
+      record['session'] = recorded;
     }
     const view: Record<string, Object> | null = LastViewSnapshot.latest;
     if (view !== null) {
@@ -276,6 +286,11 @@ export class LastViewSnapshot {
    */
   static current(): Record<string, Object> | null {
     return LastViewSnapshot.latest;
+  }
+
+  /** The session record the NEXT launch will read back if this process dies now. */
+  static currentSession(): SessionRecord | null {
+    return LastViewSnapshot.session;
   }
 
   private static cancelPending(): void {
@@ -383,8 +398,14 @@ export class LastViewSnapshot {
       sessionSampleRate: LastViewSnapshot.numberOr(record['session_sample_rate'], 100),
       sessionOnError: record['session_on_error'] === true,
       startedAtMs: LastViewSnapshot.numberOr(record['started_at'], 0),
-      endedAtMs: LastViewSnapshot.numberOr(record['ended_at'], 0)
+      endedAtMs: LastViewSnapshot.numberOr(record['ended_at'], 0),
+      version: LastViewSnapshot.textOrUndefined(record['version']),
+      buildVersion: LastViewSnapshot.textOrUndefined(record['build_version'])
     };
+  }
+
+  private static textOrUndefined(value: Object | undefined): string | undefined {
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
   }
 
   private static numberOr(value: Object | undefined, fallback: number): number {
