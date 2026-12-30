@@ -115,8 +115,8 @@ export class RumSessionScope implements RumScope {
       sessionOnError: draw.sessionOnError,
       startedAtMs: startedAtMs,
       endedAtMs: 0,
-      version: context.version,
       // '' when the system did not give one: not known, as the next launch reads it back.
+      version: context.version !== '' ? context.version : undefined,
       buildVersion: context.buildVersion !== '' ? context.buildVersion : undefined
     });
   }

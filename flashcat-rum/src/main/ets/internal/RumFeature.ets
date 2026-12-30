@@ -609,8 +609,11 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     // was never counted anywhere — it MUST count here or crash-free rate reads
     // those sessions as clean.
     const alreadyCounted: boolean = RumFeature.asString(event['original_view_id']).length > 0;
+    // Too old to be reported in its session, a crash that names it still ran that session's build.
+    const recorded: SessionRecord | null = this.previousRunSession;
     event['delivered'] = this.writeCrashInViewOfItsOwn(event, attributes, alreadyCounted, drawn, m.getAttributes(),
-      RumFeature.derivedUuid(`${RumFeature.incidentIdentity(event)}#session`), APPLICATION_LAUNCH_VIEW);
+      RumFeature.derivedUuid(`${RumFeature.incidentIdentity(event)}#session`), APPLICATION_LAUNCH_VIEW,
+      recorded !== null && recorded.id === originalSessionId ? recorded : null);
   }
 
   /**
@@ -721,8 +724,8 @@ export class RumFeature implements Feature, FeatureEventReceiver {
    *
    * Context: this launch's (OS, user, connectivity, global attributes). Nothing
    * in such an incident says what the crashed run's were. The app version and
-   * build are those of `crashedSession`, the recorded session (see
-   * withCrashedAppVersion).
+   * build are those of `crashedSession`, the recorded session the crash
+   * happened in, null when that is not known (see withCrashedAppVersion).
    *
    * Timestamps: the real crash time. A session of its own is complete the
    * moment it is written and never receives another event, so a time in the
