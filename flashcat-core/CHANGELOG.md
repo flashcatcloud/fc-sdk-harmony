@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.3
 
 - The SDK's own requests, and the reading and compression of the batches they
   carry, run in the task pool. The first request of a process loads the network
