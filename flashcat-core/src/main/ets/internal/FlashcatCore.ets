@@ -698,6 +698,7 @@ export class FlashcatCore implements SdkCore {
     });
     this.features.clear();
     this.bus.removeReceiver(CRASH_STORAGE_TARGET);
+    this.crashPendingStore.close();
     if (!this.backgroundProcess) {
       // persisted job must not outlive the SDK (no-op in the extension process)
       this.deferredUploadRegistrar.deregister(this.deferredWorkOptions());
