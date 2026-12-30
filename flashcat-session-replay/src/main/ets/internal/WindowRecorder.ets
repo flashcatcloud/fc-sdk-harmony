@@ -2,7 +2,8 @@ import { UIContext, UIObserver, window } from '@kit.ArkUI';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { FlashcatLog } from '@flashcatcloud/core';
 import { layersIn, OverlayLayers } from './OverlayLayers';
-import { buildScreen, INSPECTOR_FILTERS, Screen, TextAndInputPrivacy } from './WireframeBuilder';
+import { MOTION_FILTERS, MotionReads, showingIn } from './MotionReads';
+import { buildScreen, INSPECTOR_FILTERS, InspectorNode, Screen, TextAndInputPrivacy } from './WireframeBuilder';
 
 /** Where a window's screens and taps go. */
 export interface ScreenSink {
@@ -10,6 +11,8 @@ export interface ScreenSink {
   onTap(x: number, y: number): void
   /** False while nothing would be recorded (session not sampled, no view, consent refused): no capture then. */
   isRecording(): boolean
+  /** Whether the current view has no screen yet. */
+  needsScreen(): boolean
 }
 
 // Reading the inspector tree blocks the main thread for tens of milliseconds on
@@ -24,6 +27,9 @@ const CAPTURE_INTERVAL_MS = 100;
 // A capture is followed by at least this many times its own duration without
 // one, so recording never takes more than about a tenth of the main thread.
 const CAPTURE_COST_FACTOR = 10;
+// How many reads in a row may be motion reads: a screen that never settles (an
+// animation that loops) is still read in full this often.
+const MAX_MOTION_READS = 4;
 
 /**
  * How long to wait before reading the screen, 0 to read it now: until it has
@@ -83,6 +89,10 @@ export class WindowRecorder {
   private readonly privacy: TextAndInputPrivacy;
   private readonly sink: ScreenSink;
   private readonly overlays: OverlayLayers;
+  private readonly motion: MotionReads;
+  private readonly maxMotionReads: number;
+  // Motion reads since the last full one.
+  private motionReads: number = 0;
   private timer: number = -1;
   private lastCaptureMs: number = 0;
   private lastDrawMs: number = 0;
@@ -91,12 +101,15 @@ export class WindowRecorder {
   // The quiet time owed after the last capture.
   private gapMs: number = CAPTURE_INTERVAL_MS;
 
-  constructor(ui: UIContext, privacy: TextAndInputPrivacy, sink: ScreenSink) {
+  constructor(ui: UIContext, privacy: TextAndInputPrivacy, sink: ScreenSink,
+    maxMotionReads: number = MAX_MOTION_READS) {
     this.ui = ui;
     this.observer = ui.getUIObserver();
     this.privacy = privacy;
     this.sink = sink;
     this.overlays = new OverlayLayers(layersIn(ui));
+    this.maxMotionReads = maxMotionReads;
+    this.motion = new MotionReads(showingIn(ui));
   }
 
   start(): void {
@@ -148,6 +161,11 @@ export class WindowRecorder {
       this.wait(delay);
     } else {
       this.capture();
+      if (this.motionReads > 0 && this.timer === -1) {
+        // Read in full once it has settled, whether it is drawn again or not.
+        this.pendingSinceMs = Date.now();
+        this.wait(SETTLE_MS);
+      }
     }
   };
 
@@ -173,11 +191,23 @@ export class WindowRecorder {
       if (!this.sink.isRecording()) {
         // Sampled out, between views or refused: reading the screen would only be thrown away.
         this.overlays.clear();
+        this.motion.clear();
+        this.motionReads = 0;
         this.lastCaptureMs = started;
         return;
       }
-      const screen: Screen = buildScreen(this.ui.getFilteredInspectorTree(INSPECTOR_FILTERS), this.privacy,
-        this.isDark(), this.overlays);
+      const quiet: number = started - this.lastDrawMs;
+      // Still being drawn, and neither a view's first screen nor a full read is due.
+      const moving: boolean = quiet >= 0 && quiet < SETTLE_MS && this.motionReads < this.maxMotionReads &&
+        this.motion.isReady() && !this.sink.needsScreen();
+      this.motionReads = moving ? this.motionReads + 1 : 0;
+      const root = JSON.parse(this.ui.getFilteredInspectorTree(moving ? MOTION_FILTERS : INSPECTOR_FILTERS)) as InspectorNode;
+      if (moving) {
+        this.motion.complete(root);
+      } else {
+        this.motion.remember(root);
+      }
+      const screen: Screen = buildScreen(root, this.privacy, this.isDark(), this.overlays);
       // Nothing at all on screen: the window is between two pages. The next page
       // redraws it, and is read then; a view must not open on an empty screen.
       // A window that stays empty keeps the last screen read until it draws again.

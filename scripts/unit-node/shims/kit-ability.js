@@ -25,4 +25,5 @@ const common = {};
 const appManager = {
   ProcessState: { STATE_CREATE: 0, STATE_FOREGROUND: 1, STATE_ACTIVE: 2, STATE_BACKGROUND: 3, STATE_DESTROY: 4 }
 };
-module.exports = { errorManager, bundleManager, common, appManager, ApplicationStateChangeCallback: undefined };
+const ConfigurationConstant = { ColorMode: { COLOR_MODE_NOT_SET: -1, COLOR_MODE_DARK: 0, COLOR_MODE_LIGHT: 1 } };
+module.exports = { errorManager, bundleManager, common, appManager, ConfigurationConstant, ApplicationStateChangeCallback: undefined };
