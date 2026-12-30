@@ -1,7 +1,8 @@
 const crypto = require('node:crypto');
 const util = {
   generateRandomUUID: () => crypto.randomUUID(),
-  TextEncoder: class { encodeInto(s) { return new TextEncoder().encode(s); } }
+  TextEncoder: class { encodeInto(s) { return new TextEncoder().encode(s); } },
+  TextDecoder: { create: (encoding) => ({ decodeToString: (bytes) => new TextDecoder(encoding).decode(bytes) }) }
 };
 class ProcessManager {
   // Never exit the test runner; count the requests so tests can assert them.

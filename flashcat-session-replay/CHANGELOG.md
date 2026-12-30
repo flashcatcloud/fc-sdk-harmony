@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Batches are read, encoded, compressed and sent off the main thread.
+- A window that did not redraw is no longer read every five seconds. Reading the
+  screen blocks the main thread; it now happens after a redraw, or for a view that
+  started without one.
 
 ## 0.10.2
 
