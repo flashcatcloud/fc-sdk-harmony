@@ -560,7 +560,7 @@ export class RumEventAssembler {
   }
 
   /**
-   * Adds source/service/version/os/device/connectivity/user/context. Android
+   * Adds source/service/version/build_version/os/device/connectivity/user/context. Android
    * parity: the battery level and power saving mode go on views, errors and app
    * launches only (`withPowerState`).
    *
@@ -577,6 +577,9 @@ export class RumEventAssembler {
     event['source'] = context.source;
     event['service'] = context.service;
     event['version'] = context.version;
+    if (context.buildVersion !== undefined && context.buildVersion.length > 0) {
+      event['build_version'] = context.buildVersion;
+    }
 
     const shared: SharedParts = RumEventAssembler.shared;
     if (shared.device !== context.device) {

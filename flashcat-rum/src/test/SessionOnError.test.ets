@@ -65,6 +65,7 @@ export class FakeCore implements SdkCore {
   replayScope: FeatureScope | null = null;
   /** What getContext reports for this launch: change them to model an app update or a sign-out. */
   appVersion: string = '1.0.0';
+  buildVersion: string = '100';
   user: UserInfo = {};
   /** What the system has said about the app's state: unknown until `stateKnown`. */
   foreground: boolean = false;
@@ -93,6 +94,7 @@ export class FakeCore implements SdkCore {
   getContext(): FlashcatContext {
     const context: FlashcatContext = testContext();
     context.version = this.appVersion;
+    context.buildVersion = this.buildVersion;
     context.user = this.user;
     return context;
   }
@@ -2322,6 +2324,7 @@ export default function sessionOnErrorTests(): void {
         LastViewSnapshot.flush();
         // Run 2: the app was updated and the user signed out before the relaunch.
         core.appVersion = '2.0.0';
+        core.buildVersion = '200';
         core.user = {};
         const next: CapturingScope = new CapturingScope();
         next.lastView = scope.lastView;
@@ -2336,6 +2339,7 @@ export default function sessionOnErrorTests(): void {
         expect(errors.length).assertEqual(1);
         expect(sessionOf(errors[0])['id']).assertEqual(crashed);
         expect(errors[0]['version']).assertEqual('1.0.0');
+        expect(errors[0]['build_version']).assertEqual('100');
         expect((errors[0]['usr'] as Record<string, Object>)['id']).assertEqual('u-1');
         const context: Record<string, Object> = errors[0]['context'] as Record<string, Object>;
         expect(context['channel']).assertEqual('store');
@@ -2469,6 +2473,7 @@ export default function sessionOnErrorTests(): void {
         const view: string = core.featureContext['view.id'] as string;
         LastViewSnapshot.flush();
         core.appVersion = '2.0.0';
+        core.buildVersion = '200';
         const replay = (sessionId: string, viewId: string): Record<string, Object> => {
           const next: CapturingScope = new CapturingScope();
           next.lastView = scope.lastView;
@@ -2486,12 +2491,15 @@ export default function sessionOnErrorTests(): void {
         };
         const own: Record<string, Object> = replay(crashed, view);
         expect(own['version']).assertEqual('1.0.0');
+        expect(own['build_version']).assertEqual('100');
         expect((own['context'] as Record<string, Object>)['channel']).assertEqual('store');
         // Negative controls: the previous run's view belongs to another session, or is not the
         // view the crash happened in (a crash right after a view change) — nothing is borrowed.
         for (const ids of [['another-session', view], [crashed, 'another-view']]) {
           const other: Record<string, Object> = replay(ids[0], ids[1]);
           expect(other['version']).assertEqual('2.0.0');
+          // Another view of the same session still ran the same build; another session may not have.
+          expect(other['build_version'] as string | undefined).assertEqual(ids[0] === crashed ? '100' : undefined);
           expect((other['context'] as Record<string, Object>)['channel'] === undefined).assertTrue();
         }
       });
@@ -3643,6 +3651,52 @@ export default function sessionOnErrorTests(): void {
         expect(scope.lastView).assertEqual(before);
         LastViewSnapshot.flush();
         expect(scope.lastView === before).assertFalse();
+      });
+
+    it('aCrashOfAnUnknownRunNamesNoBuild',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The app may have been updated since the crash: this launch's build is not the crash's.
+        // A native crash and a freeze nothing attributes, and an incident too old for its view.
+        const freeze: Record<string, Object> = launchCrash(Date.now() - 5000);
+        freeze['crash_kind'] = 'freeze';
+        freeze['crash_type'] = 'AppFreeze';
+        const old: Record<string, Object> = launchCrash(Date.now() - 25 * 60 * 60 * 1000);
+        old['original_session_id'] = 'old-session';
+        old['original_view_id'] = 'old-view';
+        for (const replay of [launchCrash(Date.now() - 5000), freeze, old]) {
+          const core: FakeCore = new FakeCore();
+          core.buildVersion = '200';
+          const scope: CapturingScope = new CapturingScope();
+          scope.core = core;
+          const monitor: DefaultRumMonitor = crashFeature(core, scope, 100, false);
+          monitor.startView('home', 'home');
+          const live: number = scope.written.length;
+          expect(live > 0).assertTrue();
+          // Negative control: what this launch writes about itself names its build.
+          for (const event of scope.written) {
+            expect(event['build_version']).assertEqual('200');
+          }
+          replayCrash(core, replay);
+          const replayed: Array<Record<string, Object>> = scope.written.slice(live);
+          expect(replayed.map((e: Record<string, Object>) => e['type'] as string).join(',')).assertEqual('view,error');
+          for (const event of replayed) {
+            expect(Object.keys(event).indexOf('build_version')).assertEqual(-1);
+          }
+        }
+      });
+
+    it('aCrashOfASessionWithoutAViewNamesNoBuild',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The session is on file, the build it ran is not.
+        const core: FakeCore = new FakeCore();
+        const scope: CapturingScope = new CapturingScope();
+        launchVital(featureWith(core, scope, 100, false));
+        core.buildVersion = '200';
+        const next: CapturingScope = nextLaunch(core, scope.lastView, 100, false, nativeCrash(Date.now()));
+        expect(next.ofType('error').length).assertEqual(1);
+        for (const type of ['view', 'error']) {
+          expect(Object.keys(next.ofType(type)[0]).indexOf('build_version')).assertEqual(-1);
+        }
       });
 
     it('aSampledSessionWithoutAViewKeepsItsCrashWithoutANewDraw',
