@@ -467,9 +467,8 @@ function drawingOrder(siblings: InspectorNode[]): number[] {
  * order they are drawn in). Invisible nodes and their subtrees are skipped.
  * `overlays` adds the ones the tree leaves out.
  */
-export function buildScreen(treeJson: string, privacy: TextAndInputPrivacy, dark: boolean = false,
+export function buildScreen(root: InspectorNode, privacy: TextAndInputPrivacy, dark: boolean = false,
   overlays?: OverlayLayers): Screen {
-  const root = JSON.parse(treeJson) as InspectorNode;
   const density = parseFloat(root.$resolution ?? '1') || 1;
   const out: Wireframe[] = [];
   const visit = (node: InspectorNode, bounds: Bounds | undefined, typedIn: boolean, path: string) => {

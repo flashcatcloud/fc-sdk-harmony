@@ -1,7 +1,8 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import {
   SESSION_REPLAY_HIDDEN,
-  buildScreen, diffWireframes, INSPECTOR_FILTERS, Screen, TextAndInputPrivacy, toRgba, toVp, Wireframe, WireframeMutations
+  buildScreen, diffWireframes, INSPECTOR_FILTERS, InspectorNode, Screen, TextAndInputPrivacy, toRgba, toVp, Wireframe,
+  WireframeMutations
 } from '../main/ets/internal/WireframeBuilder';
 
 // A trimmed inspector tree as UIContext.getFilteredInspectorTree returns it
@@ -77,6 +78,10 @@ function shape(id: number, color: string): Wireframe {
   return { id: id, type: 'shape', x: 0, y: id, width: 10, height: 10, shapeStyle: { backgroundColor: color } };
 }
 
+function screenOf(treeJson: string, privacy: TextAndInputPrivacy, dark: boolean = false): Screen {
+  return buildScreen(JSON.parse(treeJson) as InspectorNode, privacy, dark);
+}
+
 export default function wireframeBuilderTests(): void {
   describe('WireframeBuilder', (): void => {
     it('convertsColorsAndUnits', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -88,7 +93,7 @@ export default function wireframeBuilderTests(): void {
     });
 
     it('buildsScreenInVp', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const screen: Screen = buildScreen(TREE, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      const screen: Screen = screenOf(TREE, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
       expect(screen.width).assertEqual(377);
       expect(screen.height).assertEqual(816);
       const background: Wireframe | undefined = byId(screen, 40);
@@ -102,7 +107,7 @@ export default function wireframeBuilderTests(): void {
     });
 
     it('drawsButtonLabels', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const screen: Screen = buildScreen(TREE, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      const screen: Screen = screenOf(TREE, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
       expect(byId(screen, 48)?.shapeStyle?.cornerRadius).assertEqual(20);
       const label: Wireframe | undefined = byId(screen, 49);
       expect(label?.text).assertEqual('Tap me');
@@ -110,7 +115,7 @@ export default function wireframeBuilderTests(): void {
     });
 
     it('masksPasswordsAndSkipsHiddenSubtrees', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const screen: Screen = buildScreen(TREE, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      const screen: Screen = screenOf(TREE, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
       expect(byId(screen, 53)?.text).assertEqual('***');
       expect(byId(screen, 56)).assertUndefined();
       expect(byId(screen, 60)).assertUndefined();
@@ -118,20 +123,20 @@ export default function wireframeBuilderTests(): void {
     });
 
     it('masksAllTextWhenAsked', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const screen: Screen = buildScreen(TREE, TextAndInputPrivacy.MASK_ALL);
+      const screen: Screen = screenOf(TREE, TextAndInputPrivacy.MASK_ALL);
       expect(byId(screen, 45)?.text).assertEqual('xxxxx xxxxx');
       expect(byId(screen, 49)?.text).assertEqual('xxx xx');
     });
 
     it('clipsToScrollContainers', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const screen: Screen = buildScreen(SCROLLED, TextAndInputPrivacy.MASK_ALL);
+      const screen: Screen = screenOf(SCROLLED, TextAndInputPrivacy.MASK_ALL);
       const partly: Wireframe | undefined = byId(screen, 8);
       expect(partly?.clip?.top).assertEqual(50);
       expect(partly?.clip?.bottom).assertEqual(0);
       expect(byId(screen, 12)).assertUndefined();
       // The Scroll itself is not clipped; outside any clipping container nothing carries a clip.
       expect(byId(screen, 4)?.clip).assertUndefined();
-      expect(byId(buildScreen(TREE, TextAndInputPrivacy.MASK_ALL), 45)?.clip).assertUndefined();
+      expect(byId(screenOf(TREE, TextAndInputPrivacy.MASK_ALL), 45)?.clip).assertUndefined();
     });
 
     it('diffsScreens', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -210,7 +215,7 @@ export default function wireframeBuilderTests(): void {
           ]
         }]
       });
-      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL);
+      const screen: Screen = screenOf(tree, TextAndInputPrivacy.MASK_ALL);
       // Switch on: blue track, white thumb at the right end.
       expect(byId(screen, 8)?.shapeStyle?.backgroundColor).assertEqual('#0a59f7ff');
       expect(byId(screen, 10)?.x).assertEqual(82);
@@ -235,7 +240,7 @@ export default function wireframeBuilderTests(): void {
       // A blurred dialog surface is drawn nearly opaque; dark mode draws it dark.
       expect(byId(screen, 32)?.shapeStyle?.backgroundColor).assertEqual('#fffffff2');
       expect(byId(screen, 32)?.shapeStyle?.cornerRadius).assertEqual(32);
-      expect(byId(buildScreen(tree, TextAndInputPrivacy.MASK_ALL, true), 32)?.shapeStyle?.backgroundColor).assertEqual('#2b2b2bf2');
+      expect(byId(screenOf(tree, TextAndInputPrivacy.MASK_ALL, true), 32)?.shapeStyle?.backgroundColor).assertEqual('#2b2b2bf2');
     });
 
     it('hidesWhatTheAppMarksHidden', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
@@ -253,7 +258,7 @@ export default function wireframeBuilderTests(): void {
           ]
         }]
       });
-      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      const screen: Screen = screenOf(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
       expect(byId(screen, 8)?.type).assertEqual('placeholder');
       expect(byId(screen, 8)?.label).assertEqual('Hidden');
       expect(byId(screen, 8)?.y).assertEqual(50);
@@ -280,7 +285,7 @@ export default function wireframeBuilderTests(): void {
           ]
         }]
       });
-      const texts = (privacy: TextAndInputPrivacy): string[] => buildScreen(tree, privacy).wireframes
+      const texts = (privacy: TextAndInputPrivacy): string[] => screenOf(tree, privacy).wireframes
         .filter((w: Wireframe) => w.text !== undefined).map((w: Wireframe) => w.text as string);
       expect(texts(TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).join('|')).assertEqual('shoes|Search');
       expect(texts(TextAndInputPrivacy.MASK_ALL_INPUTS).join('|')).assertEqual('***|Search');
@@ -297,7 +302,7 @@ export default function wireframeBuilderTests(): void {
           ]
         }]
       });
-      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      const screen: Screen = screenOf(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
       // Half below the window: clipped; wholly below: gone.
       expect(byId(screen, 8)?.clip?.bottom).assertEqual(100);
       expect(byId(screen, 12)).assertUndefined();
@@ -317,7 +322,7 @@ export default function wireframeBuilderTests(): void {
             { '$type': 'Slider', '$ID': 5, '$rect': '[0.00, 180.00],[400.00,220.00]', '$attrs': { 'value': '50', 'min': '0', 'max': '100' } }] }
         ]
       });
-      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL_INPUTS);
+      const screen: Screen = screenOf(tree, TextAndInputPrivacy.MASK_ALL_INPUTS);
       expect(byId(screen, 4)?.border?.color).assertEqual('#ff0000ff');
       expect(byId(screen, 4)?.border?.width).assertEqual(2);
       expect(byId(screen, 13)?.text).assertEqual('***');
@@ -334,7 +339,7 @@ export default function wireframeBuilderTests(): void {
           '$children': [{ '$type': 'Row', '$ID': 2, '$rect': '[0.00, 100.00],[400.00,200.00]', '$attrs': { 'backgroundColor': '#FF2563EB' } }]
         }]
       });
-      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL);
+      const screen: Screen = screenOf(tree, TextAndInputPrivacy.MASK_ALL);
       expect(byId(screen, 4)).assertUndefined();
       expect(byId(screen, 8)?.shapeStyle?.backgroundColor).assertEqual('#2563ebff');
     });
@@ -357,7 +362,7 @@ export default function wireframeBuilderTests(): void {
             'linearGradient': { 'angle': '90.00px', 'colors': [['#FFFF0000', '0.000000'], ['#FF0000FF', '1.000000']] } } }
         ]
       });
-      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
+      const screen: Screen = screenOf(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS);
       // The spans are in the text once, not again on top of it.
       expect(byId(screen, 1 * 4 + 1)?.text).assertEqual('plain blue');
       expect(byId(screen, 2 * 4 + 1)).assertUndefined();
@@ -379,7 +384,7 @@ export default function wireframeBuilderTests(): void {
       ['zIndex', 'src', 'fill', 'radiusWidth', 'linearGradient', 'value', 'label', 'color', 'constructor'].forEach((k: string) => {
         expect(INSPECTOR_FILTERS.includes(k)).assertTrue();
       });
-      const masked: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_ALL);
+      const masked: Screen = screenOf(tree, TextAndInputPrivacy.MASK_ALL);
       expect(byId(masked, 5 * 4 + 1)?.text).assertEqual('xxxxxx xxx');
       expect(byId(masked, 7 * 4 + 1)?.text).assertEqual('xxxx');
     });
@@ -394,7 +399,7 @@ export default function wireframeBuilderTests(): void {
             'constructor': { 'value': '25', 'min': '0', 'max': '100', 'direction': 'Axis.Vertical' }, 'trackThickness': '4.00vp' } }
         ]
       });
-      const screen: Screen = buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS, true);
+      const screen: Screen = screenOf(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS, true);
       const ids: number[] = screen.wireframes.map((w: Wireframe) => w.id);
       // The window first, the header after the item it stays over.
       expect(ids[0]).assertEqual(2147483647);
@@ -405,7 +410,7 @@ export default function wireframeBuilderTests(): void {
       expect(track?.width).assertEqual(4);
       expect(track?.height).assertEqual(84);
       expect(byId(screen, 4 * 4 + 2)?.height).assertEqual(21);
-      expect(buildScreen(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).wireframes[0].id).assertEqual(3 * 4);
+      expect(screenOf(tree, TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).wireframes[0].id).assertEqual(3 * 4);
     });
     it('drawsSiblingsInZIndexOrder', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       const text = (content: string, zIndex?: number): Record<string, Object> => {
@@ -415,7 +420,7 @@ export default function wireframeBuilderTests(): void {
         }
         return { '$type': 'Text', '$ID': -1, '$rect': '[0.00, 0.00],[400.00,100.00]', '$attrs': attrs };
       };
-      const texts = (children: Record<string, Object>[]): Wireframe[] => buildScreen(JSON.stringify({
+      const texts = (children: Record<string, Object>[]): Wireframe[] => screenOf(JSON.stringify({
         '$type': 'root', 'width': '1000.0', 'height': '2000.0', '$resolution': '1.0',
         '$children': [{ '$type': 'Stack', '$ID': 1, '$rect': '[0.00, 0.00],[1000.00,2000.00]', '$children': children }]
       }), TextAndInputPrivacy.MASK_SENSITIVE_INPUTS).wireframes;
@@ -430,13 +435,13 @@ export default function wireframeBuilderTests(): void {
     });
 
     it('numbersNodesWithoutIdsApart', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      const first: Screen = buildScreen(INTERNAL_NODES, TextAndInputPrivacy.MASK_ALL);
+      const first: Screen = screenOf(INTERNAL_NODES, TextAndInputPrivacy.MASK_ALL);
       const ids: number[] = first.wireframes.map((w: Wireframe) => w.id);
       expect(ids.length).assertEqual(4);
       expect(new Set<number>(ids).size).assertEqual(ids.length);
       expect(ids.filter((id: number) => id < 0).length).assertEqual(3);
       // The same tree numbers them the same way again, so later snapshots diff against this one.
-      const again: Screen = buildScreen(INTERNAL_NODES, TextAndInputPrivacy.MASK_ALL);
+      const again: Screen = screenOf(INTERNAL_NODES, TextAndInputPrivacy.MASK_ALL);
       expect(JSON.stringify(again.wireframes.map((w: Wireframe) => w.id))).assertEqual(JSON.stringify(ids));
     });
   });

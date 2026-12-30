@@ -6,6 +6,10 @@
 - A window that did not redraw is no longer read every five seconds. Reading the
   screen blocks the main thread; it now happens after a redraw, or for a view that
   started without one.
+- While the screen scrolls or animates, only the places and texts of its components
+  are read, which blocks the main thread for a fraction of the time. A component
+  that first appears during the motion shows without its colours and font until the
+  screen settles, at most about five seconds later.
 
 ## 0.10.2
 
