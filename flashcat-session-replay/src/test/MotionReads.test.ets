@@ -1,7 +1,7 @@
 import { describe, expect, it, Level, Size, TestType } from '@ohos/hypium';
 import { UIContext } from '@kit.ArkUI';
 import { MOTION_FILTERS, MotionReads, Showing } from '../main/ets/internal/MotionReads';
-import { MAX_MOTION_READS, ScreenSink, WindowRecorder } from '../main/ets/internal/WindowRecorder';
+import { isMotionRead, MAX_MOTION_READS, ScreenSink, SETTLE_MS, WindowRecorder } from '../main/ets/internal/WindowRecorder';
 import {
   buildScreen, InspectorNode, Screen, SESSION_REPLAY_HIDDEN, TextAndInputPrivacy, Wireframe
 } from '../main/ets/internal/WireframeBuilder';
@@ -161,6 +161,32 @@ export default function motionReadsTests(): void {
       expect(drawn.some((w: Wireframe) => w.y >= 80)).assertFalse();
     });
 
+    it('showsNoLabelOrStateOfAnotherItemsRecycledNode', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      const row = (y: number, full: boolean): InspectorNode[] => [
+        node('Button', 5, y, full ? { 'label': 'Buy 1', 'backgroundColor': '#FF445566' } as Record<string, Object> : {}),
+        node('Checkbox', 6, y + 20, full ? { 'select': 'true' } as Record<string, Object> : {}),
+        node('Text', 7, y + 40, { 'content': full ? 'Row 1' : 'Row 9' } as Record<string, Object>)];
+      const drawnIn = (container: string, y: number): string => {
+        const reads: MotionReads = new MotionReads(() => SHOWN);
+        reads.remember(windowOf([node(container, 1, 0, {}, row(0, true))]));
+        const list: InspectorNode = node(container, 1, 0, {}, row(y, false));
+        list.$rect = '[0.00, 0.00],[100.00,900.00]';
+        const moved: InspectorNode = windowOf([list]);
+        reads.complete(moved);
+        return `${draw(moved).filter((w: Wireframe) => w.type === 'shape').length}:${textsOf(draw(moved))}`;
+      };
+      // Moved in a list: the button keeps its box only, the check box waits for the full read.
+      expect(drawnIn('List', 100)).assertEqual('1:Row 9');
+      // Where they were, or in a container that keeps its nodes, they are still the same.
+      expect(drawnIn('List', 0)).assertEqual('2:Buy 1,\u2713,Row 9');
+      expect(drawnIn('Scroll', 100)).assertEqual('2:Buy 1,\u2713,Row 9');
+    });
+
+    it('asksForWhatHidingNeeds', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      // Without `id`, what the app marks hidden would be recorded as soon as it scrolls in.
+      expect([...MOTION_FILTERS].sort().join()).assertEqual('content,id,src');
+    });
+
     it('readsAMovingScreenLightlyAndInFullOnceItSettles', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
       async (): Promise<void> => {
         const w: FakeWindow = new FakeWindow();
@@ -178,28 +204,33 @@ export default function motionReadsTests(): void {
         w.close();
       });
 
-    it('readsInFullForANewViewAndNowAndThenWhileMoving', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0,
-      async (): Promise<void> => {
-        const w: FakeWindow = new FakeWindow();
-        const looping: FakeWindow = new FakeWindow();
-        const paused: FakeWindow = new FakeWindow();
-        await w.until(2);
-        w.newView = true;
-        await w.until(4);
-        expect(w.reads).assertEqual('FMFM');
-        w.close();
-        // Not recorded for a while: what was read before is of no use.
-        await paused.until(3);
-        paused.recording = false;
-        await wait(1300);
-        paused.recording = true;
-        const before: number = paused.reads.length;
-        await paused.until(before + 1);
-        expect(paused.reads.substring(before)).assertEqual('F');
-        paused.close();
-        await looping.until(MAX_MOTION_READS + 3);
-        expect(looping.reads).assertEqual(`F${'M'.repeat(MAX_MOTION_READS)}FM`);
-        looping.close();
-      });
+    it('readsAViewsFirstScreenInFull', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const w: FakeWindow = new FakeWindow();
+      await w.until(2);
+      w.newView = true;
+      await w.until(3);
+      expect(w.reads).assertEqual('FMF');
+      w.close();
+    });
+
+    it('readsInFullAfterNothingWasRecorded', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const w: FakeWindow = new FakeWindow();
+      await w.until(1);
+      w.recording = false;
+      await wait(1300);
+      w.recording = true;
+      await w.until(2);
+      expect(w.reads).assertEqual('FF');
+      w.close();
+    });
+
+    it('readsAScreenThatNeverSettlesInFullNowAndThen', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+      expect(isMotionRead(10000, 9990, 0)).assertTrue();
+      expect(isMotionRead(10000, 9990, MAX_MOTION_READS - 1)).assertTrue();
+      expect(isMotionRead(10000, 9990, MAX_MOTION_READS)).assertFalse();
+      // Settled, or a clock set back.
+      expect(isMotionRead(10000, 10000 - SETTLE_MS, 0)).assertFalse();
+      expect(isMotionRead(10000, 10001, 0)).assertFalse();
+    });
   });
 }

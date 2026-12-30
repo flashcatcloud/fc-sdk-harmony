@@ -102,9 +102,11 @@ for a screen of some fifty components, longer for larger screens and while the
 screen animates. To keep that out of scrolling and animations, a screen is read
 once it has gone 120 ms without a redraw, and no later than a second after the
 first redraw while it keeps redrawing. A screen read before it has settled is read
-for the places and texts of its components only, in a fraction of the time: a
-component that first appeared during the motion shows without its colours and font
-until the next full read, once the screen settles or after four such reads. After
+for the places and texts of its components only, in a fraction of the time. Until
+the next full read, once the screen settles or after four such reads, a component
+that first appeared during the motion shows without its colours and font, and
+controls (buttons, check boxes, inputs) that are new or moved inside a list show
+without their label or state. After
 each capture the recorder also waits at least ten times as long as the capture took. The replay sample rate (the
 `SessionReplayConfigurationBuilder` argument) limits the cost to the sessions
 it records; with `setSessionReplayOnError(true)` every session RUM keeps pays it,

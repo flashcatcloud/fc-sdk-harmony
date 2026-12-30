@@ -47,6 +47,15 @@ export function captureDelay(now: number, lastDrawMs: number, pendingSinceMs: nu
   return Math.max(settling, owed);
 }
 
+/**
+ * Whether a read made now is a motion read (see MotionReads): the screen is still being drawn, and
+ * no full read is due after `motionReads` motion reads in a row.
+ */
+export function isMotionRead(now: number, lastDrawMs: number, motionReads: number): boolean {
+  const quiet: number = now - lastDrawMs;
+  return quiet >= 0 && quiet < SETTLE_MS && motionReads < MAX_MOTION_READS;
+}
+
 // How soon to look again at a window the app has not put a page in yet: twice as long each time, up to the maximum.
 const CONTENT_RETRY_MS = 200;
 const CONTENT_RETRY_MAX_MS = 1000;
@@ -166,16 +175,6 @@ export class WindowRecorder {
     }
   };
 
-  /**
-   * Whether this read is a motion read (see MotionReads): the screen is still being drawn, and
-   * neither a view's first screen nor a full read is due.
-   */
-  private readsMotion(now: number): boolean {
-    const quiet: number = now - this.lastDrawMs;
-    return quiet >= 0 && quiet < SETTLE_MS && this.motion.isReady() && this.motionReads < MAX_MOTION_READS &&
-      !this.sink.needsScreen();
-  }
-
   /** Whether the window shows in dark mode, which the materials of dialogs and sheets follow. */
   private isDark(): boolean {
     const host: Context | undefined = this.ui.getHostContext();
@@ -203,7 +202,9 @@ export class WindowRecorder {
         this.lastCaptureMs = started;
         return;
       }
-      const moving: boolean = this.readsMotion(started);
+      // A view's first screen is read in full.
+      const moving: boolean = isMotionRead(started, this.lastDrawMs, this.motionReads) && this.motion.isReady() &&
+        !this.sink.needsScreen();
       this.motionReads = moving ? this.motionReads + 1 : 0;
       const root = JSON.parse(this.ui.getFilteredInspectorTree(moving ? MOTION_FILTERS : INSPECTOR_FILTERS)) as InspectorNode;
       if (moving) {
