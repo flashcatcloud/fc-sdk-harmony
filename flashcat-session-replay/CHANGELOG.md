@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.3
+
+- Batches are read, encoded, compressed and sent off the main thread.
+- A window that did not redraw is no longer read every five seconds. Reading the
+  screen blocks the main thread; it now happens after a redraw, or for a view that
+  started without one.
+- While the screen scrolls or animates, only the places and texts of its components
+  are read, which blocks the main thread for a fraction of the time. Until the
+  screen settles, or for a few seconds when it does not, a component that first
+  appears during the motion shows without its colours and font. Inside a list, grid
+  or swiper, buttons and inputs show without their text, and check boxes, switches
+  and sliders are left out.
+
 ## 0.10.2
 
 - With RUM's new `setSessionReplayOnError(true)`, a session the replay sample

@@ -3,6 +3,12 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { FilePersistenceStrategy, Batch } from '../main/ets/internal/persistence/FilePersistenceStrategy';
 import { recoveriesDone } from './SegmentFiles';
+import { completeLines } from '../main/ets/internal/persistence/completeLines';
+
+/** What an upload of the batch reads. */
+function batchText(batch: Batch): string {
+  return completeLines(fs.readTextSync(batch.path)).join('\n');
+}
 
 let dirSeq: number = 0;
 
@@ -25,7 +31,7 @@ async function readAllBatches(persistence: FilePersistenceStrategy): Promise<str
     if (batch === null) {
       break;
     }
-    all += batch.data + '\n';
+    all += batchText(batch) + '\n';
     persistence.deleteBatch(batch.batchId);
   }
   return all;
@@ -48,6 +54,22 @@ function batchCount(context: common.Context): number {
 
 export default function filePersistenceTests(): void {
   describe('FilePersistence', (): void => {
+    it('aBatchSetAsideIsKeptAndClaimedAfterTheOthers', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+      const persistence: FilePersistenceStrategy = new FilePersistenceStrategy(fakeContext(), 'rum');
+      for (const marker of ['a', 'b', 'c']) {
+        writeBatch(persistence, eventLine(Date.now(), marker));
+      }
+      await recoveriesDone(persistence);
+      persistence.setAside(persistence.readNextBatch() as Batch); // 'a' could not be read
+      let order: string = '';
+      for (let batch: Batch | null = persistence.readNextBatch(); batch !== null; batch = persistence.readNextBatch()) {
+        order += JSON.parse(batchText(batch))['marker'];
+        persistence.deleteBatch(batch.batchId);
+      }
+      expect(order).assertEqual('bc');
+      expect(batchText(persistence.readNextBatch() as Batch).indexOf('"a"') > 0).assertTrue(); // the next drain
+    });
+
     it('migrationDropsEventsOlderThanRetentionWindow',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
         const persistence: FilePersistenceStrategy =
@@ -117,8 +139,8 @@ export default function filePersistenceTests(): void {
         const batch: Batch | null = persistence.readNextBatch();
         expect(batch !== null).assertTrue();
         if (batch !== null) {
-          expect(batch.data.indexOf('good') >= 0).assertTrue();
-          expect(batch.data.indexOf('torn')).assertEqual(-1);
+          expect(batchText(batch).indexOf('good') >= 0).assertTrue();
+          expect(batchText(batch).indexOf('torn')).assertEqual(-1);
         }
       });
 

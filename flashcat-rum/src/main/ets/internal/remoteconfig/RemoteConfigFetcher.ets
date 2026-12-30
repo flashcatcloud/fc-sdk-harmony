@@ -1,5 +1,4 @@
-import { http } from '@kit.NetworkKit';
-import { FlashcatContext, FlashcatLog } from '@flashcatcloud/core';
+import { BackgroundResponse, FlashcatContext, FlashcatLog, requestInBackground } from '@flashcatcloud/core';
 import { MAX_CONFIG_BYTES } from './RemoteConfigStore';
 
 const CONFIG_PATH: string = '/api/v2/rum/config';
@@ -23,7 +22,7 @@ export interface RemoteConfigFetcher {
   fetch(url: string, ifNoneMatch: string | null): Promise<RemoteConfigResponse>;
 }
 
-/** Real fetcher, on the same NetworkKit stack the intake uploads run on. */
+/** Real fetcher, on the same path the intake uploads take. */
 export class HttpRemoteConfigFetcher implements RemoteConfigFetcher {
   private readonly userAgent: string;
 
@@ -32,37 +31,22 @@ export class HttpRemoteConfigFetcher implements RemoteConfigFetcher {
   }
 
   async fetch(url: string, ifNoneMatch: string | null): Promise<RemoteConfigResponse> {
-    const request: http.HttpRequest = http.createHttp();
-    try {
-      const header: Record<string, string> = { 'User-Agent': this.userAgent };
-      if (ifNoneMatch !== null) {
-        header[HEADER_IF_NONE_MATCH] = ifNoneMatch;
-      }
-      const response: http.HttpResponse = await request.request(url, {
-        method: http.RequestMethod.GET,
-        header: header,
-        expectDataType: http.HttpDataType.STRING,
-        maxLimit: MAX_CONFIG_BYTES,
-        connectTimeout: TIMEOUT_MS,
-        readTimeout: TIMEOUT_MS
-      });
-      const body: string = typeof response.result === 'string' ? response.result as string : '';
-      FlashcatLog.d(`rum.remoteconfig: GET ${CONFIG_PATH} -> ${response.responseCode}`);
-      return { code: response.responseCode as number, body: body, etag: HttpRemoteConfigFetcher.etagOf(response) };
-    } finally {
-      request.destroy();
+    const header: Record<string, string> = { 'User-Agent': this.userAgent };
+    if (ifNoneMatch !== null) {
+      header[HEADER_IF_NONE_MATCH] = ifNoneMatch;
     }
-  }
-
-  /** Header names are case-insensitive on the wire and the stack does not
-   * normalise them, so both spellings are read before giving up. */
-  private static etagOf(response: http.HttpResponse): string | null {
-    const headers: Record<string, Object> = response.header as Record<string, Object>;
-    if (headers === undefined || headers === null) {
-      return null;
+    const response: BackgroundResponse = await requestInBackground({
+      url: url,
+      header: header,
+      timeoutMs: TIMEOUT_MS,
+      maxResponseBytes: MAX_CONFIG_BYTES
+    });
+    if (response.code === 0) {
+      throw new Error(response.error);
     }
-    const value: Object | undefined = headers['etag'] ?? headers['ETag'];
-    return typeof value === 'string' && (value as string).length > 0 ? value as string : null;
+    FlashcatLog.d(`rum.remoteconfig: GET ${CONFIG_PATH} -> ${response.code}`);
+    const etag: string | undefined = response.header['etag'];
+    return { code: response.code, body: response.body, etag: etag !== undefined && etag.length > 0 ? etag : null };
   }
 }
 

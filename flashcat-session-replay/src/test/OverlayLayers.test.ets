@@ -27,7 +27,7 @@ class FakeWindow {
   readonly overlays: OverlayLayers = new OverlayLayers((id: number) => this.open.includes(id) ? this.open : []);
 
   texts(treeJson: string, privacy: TextAndInputPrivacy = TextAndInputPrivacy.MASK_SENSITIVE_INPUTS): string {
-    const screen: Screen = buildScreen(treeJson, privacy, false, this.overlays);
+    const screen: Screen = buildScreen(JSON.parse(treeJson) as InspectorNode, privacy, false, this.overlays);
     return screen.wireframes.map((w: Wireframe) => w.text ?? '').join(',');
   }
 }

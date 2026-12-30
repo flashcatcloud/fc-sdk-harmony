@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3
+
+- No changes; released together with `@flashcatcloud/core` 0.10.3.
+
 ## 0.10.2
 
 - No changes; released together with `@flashcatcloud/rum` 0.10.2.

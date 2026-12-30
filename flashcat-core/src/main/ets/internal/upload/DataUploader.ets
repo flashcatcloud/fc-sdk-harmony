@@ -1,16 +1,16 @@
-import { http } from '@kit.NetworkKit';
-import { zlib } from '@kit.BasicServicesKit';
-import { util } from '@kit.ArkTS';
 import { Configuration } from '../../config/Configuration';
 import { intakeEndpoint } from '../../FlashcatSite';
 import { Batch } from '../persistence/FilePersistenceStrategy';
 import { FlashcatLog } from '../FlashcatLog';
 import { SDK_VERSION } from '../Version';
+import { requestInBackground } from './BackgroundRequest';
+import { BackgroundResponse, UNREADABLE_BATCH } from './performRequest';
 
 export enum UploadStatus {
   SUCCESS,
   RETRY,   // transient (timeout / 408 / 429 / 5xx / network) — keep the batch, back off
-  DROP     // permanent (other 4xx) — discard the batch
+  DROP,    // permanent (other 4xx) — discard the batch
+  UNREADABLE // its file could not be read — keep it, go on with the others
 }
 
 export interface BatchUploader {
@@ -28,15 +28,15 @@ export type UploadContextProvider = () => UploadContext;
 
 /** A batch sent by its feature's own request (Feature.sendBatch). */
 export class FeatureBatchUploader implements BatchUploader {
-  private readonly send: (events: string[]) => Promise<number>;
+  private readonly send: (path: string) => Promise<number>;
 
-  constructor(send: (events: string[]) => Promise<number>) {
+  constructor(send: (path: string) => Promise<number>) {
     this.send = send;
   }
 
   async upload(batch: Batch): Promise<UploadStatus> {
     try {
-      const code: number = await this.send(batch.data.split('\n').filter((line: string) => line.length > 0));
+      const code: number = await this.send(batch.path);
       // No answer is a network error: kept for a later attempt.
       return code === 0 ? UploadStatus.RETRY : DataUploader.statusFor(code);
     } catch (e) {
@@ -47,10 +47,7 @@ export class FeatureBatchUploader implements BatchUploader {
 }
 
 const DEFAULT_SOURCE: string = 'harmony';
-
-// Bodies below this size are sent uncompressed: the zlib header/dictionary
-// overhead outweighs the savings and the extra native call costs more than it saves.
-const COMPRESSION_MIN_CHARS: number = 512;
+const TIMEOUT_MS: number = 30000;
 
 /**
  * Sends a single NDJSON batch to the FlashCat intake.
@@ -118,73 +115,28 @@ export class DataUploader implements BatchUploader {
   }
 
   async upload(batch: Batch): Promise<UploadStatus> {
-    let request: http.HttpRequest | null = null;
-    try {
-      request = http.createHttp();
-      const header: Record<string, string> = {
+    const response: BackgroundResponse = await requestInBackground({
+      url: this.endpoint(),
+      header: {
         'Content-Type': 'text/plain;charset=UTF-8',
         'DD-API-KEY': this.configuration.clientToken,
         'User-Agent': `flashcat-sdk-harmony/${SDK_VERSION}`
-      };
-      let payload: string | ArrayBuffer = batch.data;
-      let sentBytes: number = batch.data.length;
-      if (batch.data.length >= COMPRESSION_MIN_CHARS) {
-        const compressed: ArrayBuffer | null = await DataUploader.deflate(batch.data);
-        if (compressed !== null) {
-          payload = compressed;
-          sentBytes = compressed.byteLength;
-          header['Content-Encoding'] = 'deflate';
-        }
-      }
-      const response = await request.request(this.endpoint(), {
-        method: http.RequestMethod.POST,
-        header,
-        extraData: payload,
-        expectDataType: http.HttpDataType.STRING,
-        connectTimeout: 30000,
-        readTimeout: 30000
-      });
-      FlashcatLog.d(`upload: POST ${this.trackPath} -> ${response.responseCode} (${sentBytes}/${batch.data.length} bytes)`);
-      return DataUploader.statusFor(response.responseCode);
-    } catch (e) {
-      FlashcatLog.e(`upload: POST ${this.trackPath} failed: ${e instanceof Error ? e.message : 'network error'}`);
+      },
+      batchFile: batch.path,
+      timeoutMs: TIMEOUT_MS
+    });
+    if (response.code === 0) {
+      FlashcatLog.e(`upload: POST ${this.trackPath} failed: ${response.error}`);
       return UploadStatus.RETRY; // network error
-    } finally {
-      if (request !== null) {
-        try {
-          request.destroy();
-        } catch (_e) {
-          // Nothing left to release.
-        }
-      }
     }
-  }
-
-  /**
-   * zlib-compresses (RFC 1950, the intake's "deflate" encoding) the UTF-8 bytes
-   * of the NDJSON body. Returns null on any failure so the caller falls back to
-   * the uncompressed request — compression is an optimization, never a gate.
-   */
-  private static async deflate(data: string): Promise<ArrayBuffer | null> {
-    try {
-      const encoded: Uint8Array = new util.TextEncoder().encodeInto(data);
-      const sourceLen: number = encoded.byteLength;
-      const source: ArrayBuffer = encoded.buffer.slice(encoded.byteOffset, encoded.byteOffset + sourceLen);
-      // Upper bound on zlib output: input + 0.1% + header/trailer slack.
-      const dest: ArrayBuffer = new ArrayBuffer(sourceLen + (sourceLen >> 10) + 64);
-      const info: zlib.ZipOutputInfo = await zlib.createZipSync().compress(dest, source, sourceLen);
-      if (info.status !== zlib.ReturnStatus.OK || info.destLen <= 0 || info.destLen > dest.byteLength) {
-        FlashcatLog.d(`upload: compression failed (status ${info.status}), sending uncompressed`);
-        return null;
-      }
-      return dest.slice(0, info.destLen);
-    } catch (e) {
-      FlashcatLog.d(`upload: compression failed (${e instanceof Error ? e.message : 'error'}), sending uncompressed`);
-      return null;
-    }
+    FlashcatLog.d(`upload: POST ${this.trackPath} -> ${response.code} (${response.sentBytes} bytes)`);
+    return DataUploader.statusFor(response.code);
   }
 
   static statusFor(code: number): UploadStatus {
+    if (code === UNREADABLE_BATCH) {
+      return UploadStatus.UNREADABLE;
+    }
     if (code >= 200 && code < 300) {
       return UploadStatus.SUCCESS;
     }

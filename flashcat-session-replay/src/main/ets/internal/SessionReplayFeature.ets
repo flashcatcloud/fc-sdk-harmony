@@ -35,7 +35,7 @@ export function isSessionRecorded(sessionId: string, sampleRate: number): boolea
  */
 export class SessionReplayFeature implements Feature, FeatureEventReceiver {
   readonly name: string = SESSION_REPLAY_FEATURE_NAME;
-  readonly sendBatch: (events: string[]) => Promise<number>;
+  readonly sendBatch: (path: string) => Promise<number>;
   private readonly core: SdkCore;
   // Between app_background and app_foreground: a new window does not resume recording then.
   private inBackground: boolean = false;
@@ -54,7 +54,7 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.core = core;
     this.configuration = configuration;
     const sender: ReplayBatchSender = new ReplayBatchSender(core);
-    this.sendBatch = (events: string[]): Promise<number> => sender.send(events);
+    this.sendBatch = (path: string): Promise<number> => sender.send(path);
     this.segments = new SegmentRecorder(() => this.currentView(),
       (segment: Segment, onError: boolean) => this.keep(segment, onError),
       (view: RumView) => this.onSessionRecorded(view));
@@ -131,8 +131,11 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
     this.flushTimer = setInterval(() => {
       try {
         this.segments.flush();
-        // A view that changed without a redraw gets its first screen from this.
-        this.windows.forEach((recorder: WindowRecorder | null) => recorder?.refresh());
+        // Reading the screen blocks the main thread: a window that did not redraw is read again
+        // only for a view that has no screen yet.
+        if (this.segments.needsScreen()) {
+          this.windows.forEach((recorder: WindowRecorder | null) => recorder?.refresh());
+        }
       } catch (e) {
         FlashcatLog.e(`replay: flush failed: ${e instanceof Error ? e.message : 'error'}`);
       }
@@ -195,6 +198,8 @@ export class SessionReplayFeature implements Feature, FeatureEventReceiver {
         this.segments.pause();
       } else {
         this.segments.flush();
+        // The screen may be the closed window's, and one that was only covered need not redraw.
+        this.windows.forEach((recorder: WindowRecorder | null) => recorder?.refresh());
       }
     }
   }

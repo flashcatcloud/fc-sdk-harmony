@@ -4,6 +4,7 @@ import replayBatchSenderTests from './ReplayBatchSender.test';
 import captureDelayTests from './CaptureDelay.test';
 import overlayLayersTests from './OverlayLayers.test';
 import windowContentTests from './WindowContent.test';
+import motionReadsTests from './MotionReads.test';
 import heldReplayTests from './HeldReplay.test';
 
 export default function testsuite(): void {
@@ -14,4 +15,5 @@ export default function testsuite(): void {
   captureDelayTests();
   overlayLayersTests();
   windowContentTests();
+  motionReadsTests();
 }
