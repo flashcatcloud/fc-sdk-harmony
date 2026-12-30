@@ -3754,6 +3754,39 @@ export default function sessionOnErrorTests(): void {
         }
       });
 
+    it('aCrashOnAFileOfAnOlderSdkTakesTheVersionFromAnotherViewOfItsSession',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const core: FakeCore = new FakeCore();
+        core.buildVersion = '';
+        const scope: CapturingScope = new CapturingScope();
+        scope.core = core;
+        featureWith(core, scope, 100, false).startView('home', 'home');
+        const crashed: string = core.featureContext['session.id'] as string;
+        // Older SDKs recorded the session without its version, and before that no session at all.
+        const file: Record<string, Object> = JSON.parse(scope.lastView) as Record<string, Object>;
+        const view: Record<string, Object> = file['view'] as Record<string, Object>;
+        expect(view['version']).assertEqual('1.0.0');
+        const withSession: Record<string, Object> = {
+          'pid': file['pid'], 'written_at': file['written_at'], 'view': view,
+          'session': { 'id': crashed, 'sampled': true, 'session_sample_rate': 100 } as Record<string, Object>
+        };
+        const viewOnly: Record<string, Object> = { 'pid': file['pid'], 'view': view };
+        core.appVersion = '2.0.0';
+        core.buildVersion = '200';
+        for (const older of [withSession, viewOnly]) {
+          for (const sessionId of [crashed, 'another-session']) {
+            const crash: Record<string, Object> = launchCrash(Date.now());
+            crash['original_session_id'] = sessionId;
+            crash['original_view_id'] = 'the-view-after-it';
+            const error: Record<string, Object> =
+              nextLaunch(core, JSON.stringify(older), 100, false, crash).ofType('error')[0];
+            // Negative control: a view of another session names nothing.
+            expect(error['version']).assertEqual(sessionId === crashed ? '1.0.0' : '2.0.0');
+            expect(Object.keys(error).indexOf('build_version')).assertEqual(-1);
+          }
+        }
+      });
+
     it('theMapperSeesTheSameVersionAndBuildAtTheCrashAndAtTheReplay',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         // The mapper drops every view, so no view names them: the session record does. Without a

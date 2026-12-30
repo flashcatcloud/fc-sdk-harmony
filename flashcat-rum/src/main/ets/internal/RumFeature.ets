@@ -920,13 +920,20 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     // are not this view's. Otherwise the replaying launch's context is the best there is —
     // including for an incident left by an older run than the one that view comes from —
     // except the app version and build, which the record of the crash's session names.
-    if (crashedRunView !== null && viewId.length > 0 &&
-      RumFeature.asString(RumFeature.recordValue(crashedRunView['session'])['id']) === sessionId &&
+    const sameSession: boolean = crashedRunView !== null &&
+      RumFeature.asString(RumFeature.recordValue(crashedRunView['session'])['id']) === sessionId;
+    if (crashedRunView !== null && sameSession && viewId.length > 0 &&
       RumFeature.asString(RumFeature.recordValue(crashedRunView['view'])['id']) === viewId) {
       return RumFeature.withReplayOf(RumFeature.withCrashedRunContext(errorEvent, crashedRunView), crashedRunView);
     }
-    const replayed: Record<string, Object> = RumFeature.withCrashedAppVersion(errorEvent,
-      crashedRunSession !== null && crashedRunSession.id === sessionId ? crashedRunSession : null);
+    const recorded: SessionRecord | null =
+      crashedRunSession !== null && crashedRunSession.id === sessionId ? crashedRunSession : null;
+    const replayed: Record<string, Object> = RumFeature.withCrashedAppVersion(errorEvent, recorded);
+    if (crashedRunView !== null && sameSession && (recorded === null || recorded.version === undefined) &&
+      RumFeature.asString(crashedRunView['version']).length > 0) {
+      // A file of an SDK whose session record had no version: another view of the session names it.
+      replayed['version'] = crashedRunView['version'];
+    }
     return RumFeature.withReplayOf(replayed, crashedRunView);
   }
 
