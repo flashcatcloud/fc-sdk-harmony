@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- RUM events carry `build_version`, the `versionCode` of the app. It tells apart builds that
+  share one version. A crash reported at the next launch keeps the build that crashed, even
+  if the app was updated in between.
+
 ## 0.10.3
 
 - The remote configuration and the active-device report are requested off the main thread.

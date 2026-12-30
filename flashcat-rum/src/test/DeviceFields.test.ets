@@ -121,5 +121,39 @@ export default function deviceFieldsTests(): void {
           expect(Object.keys(device).indexOf(key)).assertEqual(-1);
         }
       });
+
+    it('theBuildNumberGoesOnEveryEvent',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const known: FlashcatContext = context(true);
+        known.buildVersion = '31802';
+        const events: Record<string, Record<string, Object>> = eventsWith(known);
+        for (const type of Object.keys(events)) {
+          expect(events[type]['build_version']).assertEqual('31802');
+        }
+        // Not read from the system: left out, never an empty string.
+        const unknown: FlashcatContext = context(true);
+        unknown.buildVersion = '';
+        const without: Record<string, Record<string, Object>> = eventsWith(unknown);
+        for (const type of Object.keys(without)) {
+          expect(Object.keys(without[type]).indexOf('build_version')).assertEqual(-1);
+        }
+      });
+
+    it('aReplayedCrashCarriesTheBuildThatCrashed',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const crashedRun: FlashcatContext = context(true);
+        crashedRun.buildVersion = '31802';
+        const updated: FlashcatContext = context(true);
+        updated.buildVersion = '31803'; // the app was updated between the crash and this launch
+        const snapshot: Record<string, Object> = RumEventAssembler.view(
+          crashedRun, 'app', 's', 'v', 'Home', 1, 0, 0, 0, 0, 0, 1, true, {});
+        const error: Record<string, Object> = RumEventAssembler.error(
+          updated, 'app', 's', 'v', 'Home', 'boom', 'source', undefined, true, 'unhandled', 1, {});
+        expect(RumFeature.withCrashedRunContext(error, snapshot)['build_version']).assertEqual('31802');
+        // The snapshot of an SDK that did not report it: unknown, not the updated build.
+        const older: Record<string, Object> = RumEventAssembler.view(
+          context(true), 'app', 's', 'v', 'Home', 1, 0, 0, 0, 0, 0, 1, true, {});
+        expect(Object.keys(RumFeature.withCrashedRunContext(error, older)).indexOf('build_version')).assertEqual(-1);
+      });
   });
 }
