@@ -3754,35 +3754,78 @@ export default function sessionOnErrorTests(): void {
         }
       });
 
-    it('aCrashOnAFileOfAnOlderSdkTakesTheVersionFromAnotherViewOfItsSession',
+    it('aCrashOnAFileOfAnOlderSdkTakesTheVersionFromAViewOfItsSession',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        // The older SDK's session record names no version; its views do, and may name the build.
+        for (const build of ['100', '']) {
+          const core: FakeCore = new FakeCore();
+          core.buildVersion = build;
+          const scope: CapturingScope = new CapturingScope();
+          scope.core = core;
+          featureWith(core, scope, 100, false).startView('home', 'home');
+          const crashed: string = core.featureContext['session.id'] as string;
+          const file: Record<string, Object> = JSON.parse(scope.lastView) as Record<string, Object>;
+          file['session'] = { 'id': crashed, 'sampled': true, 'session_sample_rate': 100 } as Record<string, Object>;
+          const older: string = JSON.stringify(file);
+          // An SDK before that wrote no session record at all.
+          file['session'] = null as Object | null as Object;
+          const oldest: string = JSON.stringify(file);
+          core.appVersion = '2.0.0';
+          core.buildVersion = '200';
+          // Replayed soon, or too late for its session; the view on file is not the crash's own.
+          for (const ageMs of [1000, 25 * 60 * 60 * 1000]) {
+            for (const sessionId of [crashed, 'another-session']) {
+              const crash: Record<string, Object> = launchCrash(Date.now() - ageMs);
+              crash['original_session_id'] = sessionId;
+              crash['original_view_id'] = 'the-view-after-it';
+              for (const lastView of [older, oldest]) {
+                const error: Record<string, Object> =
+                  nextLaunch(core, lastView, 100, false, crash).ofType('error')[0];
+                // Negative control: a view of another session names nothing.
+                const own: boolean = sessionId === crashed;
+                expect(error['version']).assertEqual(own ? '1.0.0' : '2.0.0');
+                expect(error['build_version'] as string | undefined)
+                  .assertEqual(own && build !== '' ? build : undefined);
+              }
+            }
+          }
+        }
+      });
+
+    it('aNativeCrashReportedHoursLaterStillNamesTheBuildThatCrashed',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
+        const hour: number = 60 * 60 * 1000;
         const core: FakeCore = new FakeCore();
-        core.buildVersion = '';
         const scope: CapturingScope = new CapturingScope();
         scope.core = core;
         featureWith(core, scope, 100, false).startView('home', 'home');
-        const crashed: string = core.featureContext['session.id'] as string;
-        // Older SDKs recorded the session without its version, and before that no session at all.
-        const file: Record<string, Object> = JSON.parse(scope.lastView) as Record<string, Object>;
-        const view: Record<string, Object> = file['view'] as Record<string, Object>;
-        expect(view['version']).assertEqual('1.0.0');
-        const withSession: Record<string, Object> = {
-          'pid': file['pid'], 'written_at': file['written_at'], 'view': view,
-          'session': { 'id': crashed, 'sampled': true, 'session_sample_rate': 100 } as Record<string, Object>
-        };
-        const viewOnly: Record<string, Object> = { 'pid': file['pid'], 'view': view };
         core.appVersion = '2.0.0';
         core.buildVersion = '200';
-        for (const older of [withSession, viewOnly]) {
-          for (const sessionId of [crashed, 'another-session']) {
-            const crash: Record<string, Object> = launchCrash(Date.now());
-            crash['original_session_id'] = sessionId;
-            crash['original_view_id'] = 'the-view-after-it';
-            const error: Record<string, Object> =
-              nextLaunch(core, JSON.stringify(older), 100, false, crash).ofType('error')[0];
-            // Negative control: a view of another session names nothing.
-            expect(error['version']).assertEqual(sessionId === crashed ? '1.0.0' : '2.0.0');
-            expect(Object.keys(error).indexOf('build_version')).assertEqual(-1);
+        // Past the age the last view can still be written at, and past the intake's window.
+        for (const hoursAgo of [5, 25]) {
+          const startedAt: number = Date.now() - hoursAgo * hour;
+          const file: Record<string, Object> = JSON.parse(scope.lastView) as Record<string, Object>;
+          (file['view'] as Record<string, Object>)['date'] = startedAt;
+          (file['session'] as Record<string, Object>)['started_at'] = startedAt;
+          file['written_at'] = startedAt;
+          const viewOnly: Record<string, Object> = JSON.parse(JSON.stringify(file)) as Record<string, Object>;
+          viewOnly['session'] = null as Object | null as Object;
+          const replay = (lastView: Record<string, Object>, atMs: number, pid: number): CapturingScope =>
+            nextLaunch(core, JSON.stringify(lastView), 100, false, nativeCrash(atMs, pid));
+          for (const lastView of [file, viewOnly]) {
+            const own: CapturingScope = replay(lastView, startedAt + 60000, process.pid);
+            // Negative controls: another process, and a fault from before the session.
+            const others: CapturingScope[] = [replay(lastView, startedAt + 60000, process.pid + 1),
+              replay(lastView, startedAt - 60000, process.pid)];
+            for (const type of ['view', 'error']) {
+              expect(own.ofType(type).length).assertEqual(1);
+              expect(own.ofType(type)[0]['version']).assertEqual('1.0.0');
+              expect(own.ofType(type)[0]['build_version']).assertEqual('100');
+              for (const other of others) {
+                expect(other.ofType(type)[0]['version']).assertEqual('2.0.0');
+                expect(Object.keys(other.ofType(type)[0]).indexOf('build_version')).assertEqual(-1);
+              }
+            }
           }
         }
       });
