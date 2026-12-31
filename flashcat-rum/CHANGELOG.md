@@ -4,7 +4,8 @@
 
 - RUM events carry `build_version`, the `versionCode` of the app, when it is available. It
   tells apart builds that share one version. A crash reported at the next launch carries the
-  build that crashed, and no `build_version` when that build is not known.
+  version and build its session recorded, also when it happened before the first view. A crash
+  whose build is not known carries no `build_version`.
 
 ## 0.10.3
 

@@ -68,6 +68,12 @@ export interface WindowTracking {
   untrackAll: () => void;
 }
 
+/** The app version and build number a crashed run had, each empty when unknown. */
+interface CrashedApp {
+  version: string;
+  buildVersion: string;
+}
+
 export class RumFeature implements Feature, FeatureEventReceiver {
   readonly name: string = RUM_FEATURE_NAME;
   private readonly core: SdkCore;
@@ -610,7 +616,34 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     // those sessions as clean.
     const alreadyCounted: boolean = RumFeature.asString(event['original_view_id']).length > 0;
     event['delivered'] = this.writeCrashInViewOfItsOwn(event, attributes, alreadyCounted, drawn, m.getAttributes(),
-      RumFeature.derivedUuid(`${RumFeature.incidentIdentity(event)}#session`), APPLICATION_LAUNCH_VIEW);
+      RumFeature.derivedUuid(`${RumFeature.incidentIdentity(event)}#session`), APPLICATION_LAUNCH_VIEW,
+      RumFeature.crashedApp(this.previousRunSessionOf(event), this.previousRunSession, this.previousRunView));
+  }
+
+  /**
+   * The session on file whose process `event` crashed, empty when it is not known to be that
+   * process. A crash that cannot be reported in that session (too old, the session had ended
+   * or gone idle) still ran its build: a process runs one build for as long as it lives.
+   */
+  private previousRunSessionOf(event: Record<string, Object>): string {
+    const originalSessionId: string = RumFeature.asString(event['original_session_id']);
+    if (originalSessionId.length > 0) {
+      return originalSessionId;
+    }
+    const faultAtMs: number | undefined = RumFeature.optionalPositiveNumber(event['timestamp_ms']);
+    const faultPid: number | undefined = RumFeature.optionalPositiveNumber(event['process_id']);
+    if (faultAtMs === undefined || faultPid === undefined || faultPid !== this.previousRunPid) {
+      return '';
+    }
+    // A fault before the session can be an earlier process's that had the same id (ids are reused).
+    const session: SessionRecord | null = this.previousRunSession;
+    if (session !== null) {
+      return faultAtMs >= session.startedAtMs ? session.id : '';
+    }
+    const view: Record<string, Object> = this.previousRunView ?? {};
+    const viewStartedAtMs: number | undefined = RumFeature.optionalPositiveNumber(view['date']);
+    return viewStartedAtMs !== undefined && faultAtMs >= viewStartedAtMs ?
+      RumFeature.asString(RumFeature.recordValue(view['session'])['id']) : '';
   }
 
   /**
@@ -705,7 +738,8 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     const viewName: string = event['in_foreground'] === false ? BACKGROUND_VIEW : APPLICATION_LAUNCH_VIEW;
     const attributes: Record<string, Object> = RumFeature.crashAttributes(event);
     event['delivered'] = this.writeCrashInViewOfItsOwn(event, attributes, false, drawn,
-      m !== null ? m.getAttributes() : {}, session.id, viewName);
+      m !== null ? m.getAttributes() : {}, session.id, viewName,
+      RumFeature.crashedApp(session.id, session, snapshot));
     return true;
   }
 
@@ -719,9 +753,10 @@ export class RumFeature implements Feature, FeatureEventReceiver {
    * marked as kept on error (`session.sampled_for_error`, rate 0) when only
    * `sessionOnError` kept it.
    *
-   * Context: this launch's (version, OS, user, connectivity, global
-   * attributes). Nothing in such an incident says what the crashed run's were.
-   * The build number is left out instead (see withoutBuildVersion).
+   * Context: this launch's (OS, user, connectivity, global attributes). Nothing
+   * in such an incident says what the crashed run's were. The app version and
+   * build are `crashedApp`, those of the run that crashed (see
+   * withCrashedAppVersion for what is not known).
    *
    * Timestamps: the real crash time. A session of its own is complete the
    * moment it is written and never receives another event, so a time in the
@@ -744,7 +779,7 @@ export class RumFeature implements Feature, FeatureEventReceiver {
    */
   private writeCrashInViewOfItsOwn(event: Record<string, Object>, crashAttributes: Record<string, Object>,
     alreadyCounted: boolean, drawn: DetachedDraw, globalAttributes: Record<string, Object>,
-    sessionId: string, viewName: string): boolean {
+    sessionId: string, viewName: string, crashedApp: CrashedApp): boolean {
     const scope: FeatureScope | null = this.core.getFeature(RUM_FEATURE_NAME);
     if (scope === null) {
       return false;
@@ -777,12 +812,12 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     const applicationId: string = this.configuration.applicationId;
     let delivered: boolean = false;
     scope.withWriteContext((context: FlashcatContext, writer: EventWriter) => {
-      const errorEvent: Record<string, Object> = RumFeature.withoutBuildVersion(RumEventAssembler.error(
+      const errorEvent: Record<string, Object> = RumFeature.withCrashedAppVersion(RumEventAssembler.error(
         context, applicationId, sessionId, viewId, viewName,
         RumFeature.asString(event['message']),
         RumErrorSource.SOURCE as string,
         RumFeature.asString(event['stack']),
-        true, 'unhandled', dateMs, errorAttributes));
+        true, 'unhandled', dateMs, errorAttributes), crashedApp);
       RumFeature.recordValue(errorEvent['error'])['id'] = RumFeature.derivedUuid(`${identity}#error`);
       const error: Record<string, Object> | null = RumEventMapperHolder.apply(errorEvent);
       if (error === null) {
@@ -792,9 +827,9 @@ export class RumFeature implements Feature, FeatureEventReceiver {
       // Not through writeMapped: this view is not the current one, and recording
       // it as the last view would attribute this launch's own crash to it.
       const view: Record<string, Object> | null = RumEventMapperHolder.apply(
-        RumFeature.withoutBuildVersion(RumEventAssembler.view(
+        RumFeature.withCrashedAppVersion(RumEventAssembler.view(
           context, applicationId, sessionId, viewId, viewName, dateMs, 0,
-          0, counted, 0, crashCounted, 1, false, viewAttributes, drawn.draw, drawn.sampledForError)));
+          0, counted, 0, crashCounted, 1, false, viewAttributes, drawn.draw, drawn.sampledForError), crashedApp));
       // A mapper that drops a view it has never heard of still keeps the crash:
       // losing the crash would be worse than a session without its view.
       if (view !== null && !writer.write(view, false)) {
@@ -871,7 +906,7 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     let delivered: boolean = false;
     scope.withWriteContext((context: FlashcatContext, writer: EventWriter) => {
       const errorEvent: Record<string, Object> =
-        this.assembleReplayedCrash(context, event, sessionId, this.previousRunView);
+        this.assembleReplayedCrash(context, event, sessionId, this.previousRunView, this.previousRunSession);
       const mapped: Record<string, Object> | null = RumEventMapperHolder.apply(errorEvent);
       if (mapped === null) {
         delivered = true; // the app's mapper dropped it on purpose — handled
@@ -894,11 +929,12 @@ export class RumFeature implements Feature, FeatureEventReceiver {
    * The error a replayed incident becomes, stamped with the crashed run's
    * session and view. One assembly for the replay and for the crash feature's
    * question at crash time, so the app's mapper judges the same event twice:
-   * `crashedRunView` is the crashed run's last view — read back from file at
-   * the replay, and the very same document still in memory at crash time.
+   * `crashedRunView` and `crashedRunSession` are the crashed run's last view and
+   * session — read back from file at the replay, and still in memory at crash time.
    */
   private assembleReplayedCrash(context: FlashcatContext, event: Record<string, Object>,
-    sessionId: string, crashedRunView: Record<string, Object> | null): Record<string, Object> {
+    sessionId: string, crashedRunView: Record<string, Object> | null,
+    crashedRunSession: SessionRecord | null): Record<string, Object> {
     const viewId: string = RumFeature.asString(event['original_view_id']);
     const viewName: string = RumFeature.asString(event['original_view_name']);
     const dateMs: number = RumFeature.optionalPositiveNumber(event['timestamp_ms']) ?? Date.now();
@@ -914,18 +950,14 @@ export class RumFeature implements Feature, FeatureEventReceiver {
     // right after a view change can still find the previous view there, whose attributes
     // are not this view's. Otherwise the replaying launch's context is the best there is —
     // including for an incident left by an older run than the one that view comes from —
-    // except its build number: any view of the crash's session names it, as a session never
-    // outlives its process, and without one it is not known.
-    const sameSession: boolean = crashedRunView !== null &&
-      RumFeature.asString(RumFeature.recordValue(crashedRunView['session'])['id']) === sessionId;
-    if (crashedRunView !== null && sameSession && viewId.length > 0 &&
+    // except the app version and build, which the crash's session names.
+    if (crashedRunView !== null && viewId.length > 0 &&
+      RumFeature.asString(RumFeature.recordValue(crashedRunView['session'])['id']) === sessionId &&
       RumFeature.asString(RumFeature.recordValue(crashedRunView['view'])['id']) === viewId) {
       return RumFeature.withReplayOf(RumFeature.withCrashedRunContext(errorEvent, crashedRunView), crashedRunView);
     }
-    const replayed: Record<string, Object> = RumFeature.withoutBuildVersion(errorEvent);
-    if (crashedRunView !== null && sameSession && crashedRunView['build_version'] !== undefined) {
-      replayed['build_version'] = crashedRunView['build_version'];
-    }
+    const replayed: Record<string, Object> = RumFeature.withCrashedAppVersion(errorEvent,
+      RumFeature.crashedApp(sessionId, crashedRunSession, crashedRunView));
     return RumFeature.withReplayOf(replayed, crashedRunView);
   }
 
@@ -933,7 +965,7 @@ export class RumFeature implements Feature, FeatureEventReceiver {
   private keepsReplayedCrash(probe: Record<string, Object>): boolean {
     const errorEvent: Record<string, Object> = this.assembleReplayedCrash(
       this.core.getContext(), probe, RumFeature.asString(probe['original_session_id']),
-      LastViewSnapshot.current());
+      LastViewSnapshot.current(), LastViewSnapshot.currentSession());
     return RumEventMapperHolder.apply(errorEvent) !== null;
   }
 
@@ -1103,16 +1135,47 @@ export class RumFeature implements Feature, FeatureEventReceiver {
   }
 
   /**
-   * A copy of `event` (part of a replayed crash whose run is not known) without the build
-   * number, which is the replaying launch's: the app may have been updated since the crash,
-   * and a crash of the old build must not be reported as one of the new.
+   * The app version and build number session `sessionId` ran: those its record names, else those
+   * of its view (in the file of an SDK that did not record them with the session). `session`
+   * and `view` are the last ones of a run; what belongs to another session names nothing.
    */
-  private static withoutBuildVersion(event: Record<string, Object>): Record<string, Object> {
+  private static crashedApp(sessionId: string, session: SessionRecord | null,
+    view: Record<string, Object> | null): CrashedApp {
+    const app: CrashedApp = { version: '', buildVersion: '' };
+    if (sessionId.length === 0) {
+      return app;
+    }
+    if (session !== null && session.id === sessionId) {
+      app.version = session.version ?? '';
+      app.buildVersion = session.buildVersion ?? '';
+    }
+    if (view !== null && RumFeature.asString(RumFeature.recordValue(view['session'])['id']) === sessionId) {
+      app.version = app.version.length > 0 ? app.version : RumFeature.asString(view['version']);
+      app.buildVersion = app.buildVersion.length > 0 ? app.buildVersion : RumFeature.asString(view['build_version']);
+    }
+    return app;
+  }
+
+  /**
+   * A copy of `event` (part of a replayed crash, assembled with the replaying launch's
+   * context) with the app version and build number of `app`, the run that crashed. The app may
+   * have been updated since the crash, and a crash of the old build must not be reported
+   * as one of the new: a build number that was not recorded is left out, not taken from
+   * this launch. A version always has to be there, so that one falls back to this launch's.
+   */
+  private static withCrashedAppVersion(event: Record<string, Object>,
+    app: CrashedApp): Record<string, Object> {
     const out: Record<string, Object> = {};
     for (const key of Object.keys(event)) {
       if (key !== 'build_version') {
         out[key] = event[key];
       }
+    }
+    if (app.version.length > 0) {
+      out['version'] = app.version;
+    }
+    if (app.buildVersion.length > 0) {
+      out['build_version'] = app.buildVersion;
     }
     return out;
   }

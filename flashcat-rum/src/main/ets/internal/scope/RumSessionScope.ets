@@ -105,6 +105,7 @@ export class RumSessionScope implements RumScope {
     this.core.updateFeatureContext('rum', update);
     // The same for a fault the next launch reports (native crash, freeze): it is this
     // session's from now on, with this draw, even before the session has a view.
+    const context: FlashcatContext = core.getContext();
     LastViewSnapshot.startSession({
       id: this.sessionId,
       sampled: this.sampled,
@@ -113,7 +114,10 @@ export class RumSessionScope implements RumScope {
       sessionSampleRate: draw.sessionSampleRate,
       sessionOnError: draw.sessionOnError,
       startedAtMs: startedAtMs,
-      endedAtMs: 0
+      endedAtMs: 0,
+      // '' when the system did not give one: not known, as the next launch reads it back.
+      version: context.version !== '' ? context.version : undefined,
+      buildVersion: context.buildVersion !== '' ? context.buildVersion : undefined
     });
   }
 
