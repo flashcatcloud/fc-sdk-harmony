@@ -83,36 +83,12 @@ export class TraceContext {
 
   /**
    * W3C `tracestate` value with the Datadog vendor entry: `dd=s:{0|1};o:rum`.
-   * `s` = sampling priority (1 = keep, 0 = drop), `o` = origin (rum). When an
-   * existing tracestate is present, preserve other vendors and replace only the
-   * Datadog member, moving it to the front — W3C requires the most recently
-   * mutated member to lead the list.
+   * `s` = sampling priority (1 = keep, 0 = drop), `o` = origin (rum). It is the
+   * whole header: a context is only generated for a request without a
+   * `traceparent`, and W3C requires a `tracestate` found there to be discarded.
    */
-  tracestate(existing: string = ''): string {
-    const sampling: string = this.sampled ? '1' : '0';
-    return TraceContext.mergeDatadogTracestate(existing, `dd=s:${sampling};o:rum`);
-  }
-
-  /**
-   * @internal — also used when merging a generated `tracestate` onto a request
-   * that already carries other vendors' members.
-   */
-  static mergeDatadogTracestate(existing: string, datadogMember: string): string {
-    const trimmed: string = existing.trim();
-    if (trimmed.length === 0) {
-      return datadogMember;
-    }
-    const members: string[] = trimmed.split(',').map((member: string): string => member.trim())
-      .filter((member: string): boolean => member.length > 0);
-    // Keep every non-`dd` vendor in its original order, drop any existing `dd`
-    // member(s), then put our updated `dd` first.
-    const others: string[] = members.filter((member: string): boolean => {
-      const separator: number = member.indexOf('=');
-      const key: string = separator >= 0 ? member.substring(0, separator).trim().toLowerCase() : '';
-      return key !== 'dd';
-    });
-    others.unshift(datadogMember);
-    return others.join(',');
+  tracestate(): string {
+    return `dd=s:${this.sampled ? '1' : '0'};o:rum`;
   }
 
   private static randomHex(byteLength: number): string {

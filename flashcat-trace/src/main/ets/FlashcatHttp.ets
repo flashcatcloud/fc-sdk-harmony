@@ -1,8 +1,7 @@
 import { http } from '@kit.NetworkKit';
 import { FlashcatLog } from '@flashcatcloud/core';
-import { TraceContext } from './internal/TraceContext';
 import {
-  contentTypeOf, failureMessage, shouldInjectTraceHeaders, headerStringValue, setHeaderValue
+  contentTypeOf, failureMessage, shouldInjectTraceHeaders, setHeaderValue
 } from './internal/TraceInterceptor';
 import { FlashcatTrace } from './FlashcatTrace';
 import { TracedResource } from './TracedResource';
@@ -48,9 +47,7 @@ export class FlashcatHttp {
         // and a traceparent left on them would be sent again (and block a fresh one).
         const header: Record<string, Object> = FlashcatHttp.headerCopy(opts);
         setHeaderValue(header, 'traceparent', traced.headers['traceparent']);
-        // Preserve other vendors already present on the request.
-        setHeaderValue(header, 'tracestate', TraceContext.mergeDatadogTracestate(
-          headerStringValue(header, 'tracestate'), traced.headers['tracestate']));
+        setHeaderValue(header, 'tracestate', traced.headers['tracestate']);
         const copy: http.HttpRequestOptions = FlashcatHttp.optionsCopy(opts);
         copy.header = header;
         opts = copy;

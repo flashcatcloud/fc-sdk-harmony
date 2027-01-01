@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A request that has a `tracestate` but no `traceparent` no longer carries the old `tracestate`
+  into the new trace. The value described another trace, and an invalid entry in it could make
+  the receiver discard the whole header. Applies to the rcp interceptor and `FlashcatHttp`. A
+  request that already has a `traceparent` is still sent unchanged.
+
 ## 0.10.3
 
 - No changes; released together with `@flashcatcloud/core` 0.10.3.
