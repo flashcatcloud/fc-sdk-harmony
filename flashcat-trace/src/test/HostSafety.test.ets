@@ -179,6 +179,67 @@ export default function traceHostSafetyTests(): void {
         }
       });
 
+    // The SDK starts a new trace only when the request carries no traceparent. A tracestate left on
+    // such a request describes another trace, and W3C requires it to be discarded.
+    it('theRcpInterceptorReplacesATracestateThatHasNoTraceparent',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const interceptor: TraceInterceptor = new TraceInterceptor(coreWithConsent(TrackingConsent.GRANTED),
+          new TraceConfiguration(100, ['api.example.com']));
+        const response: rcp.Response = { 'statusCode': 200, 'headers': {} } as Object as rcp.Response;
+        const context: rcp.RequestContext = requestContext();
+        const headers: Record<string, Object> = context.request.headers as Object as Record<string, Object>;
+        headers['TraceState'] = 'foo=bar,dd=s:0;o:rum,not valid';
+        await interceptor.intercept(context, handler(() => Promise.resolve(response)));
+        expect(`${headers['traceparent']}`.endsWith('-01')).assertTrue();
+        expect(headers['TraceState']).assertEqual('dd=s:1;o:rum');
+        expect(headers['tracestate'] === undefined).assertTrue();
+
+        // Negative control: a request that belongs to a trace keeps both headers as they are.
+        const traced: rcp.RequestContext = requestContext();
+        const own: Record<string, Object> = traced.request.headers as Object as Record<string, Object>;
+        own['traceparent'] = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01';
+        own['tracestate'] = 'foo=bar';
+        await interceptor.intercept(traced, handler(() => Promise.resolve(response)));
+        expect(own['traceparent']).assertEqual('00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01');
+        expect(own['tracestate']).assertEqual('foo=bar');
+      });
+
+    it('flashcatHttpReplacesATracestateThatHasNoTraceparent',
+      TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, async (): Promise<void> => {
+        const sent: Array<Record<string, Object>> = [];
+        const kit: Record<string, Object> = http as Object as Record<string, Object>;
+        const realCreate: Object = kit['createHttp'];
+        kit['createHttp'] = (): Object => {
+          return {
+            request: (_url: string, options: http.HttpRequestOptions): Promise<Object> => {
+              sent.push(options.header as Record<string, Object>);
+              return Promise.resolve({ 'responseCode': 200, 'result': 'ok', 'header': {} } as Object);
+            },
+            destroy: (): void => {}
+          } as Object;
+        };
+        const stale: Record<string, Object> = { 'TraceState': 'foo=bar,not valid' };
+        const own: Record<string, Object> = {
+          'traceparent': '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01', 'tracestate': 'foo=bar'
+        };
+        try {
+          FlashcatTrace.enable(new TraceConfiguration(100, ['api.example.com']), coreWithConsent(TrackingConsent.GRANTED));
+          await FlashcatHttp.request('https://api.example.com/items', { header: stale });
+          await FlashcatHttp.request('https://api.example.com/items', { header: own });
+        } finally {
+          kit['createHttp'] = realCreate;
+          FlashcatTrace.enable(new TraceConfiguration(100), coreWithConsent(TrackingConsent.PENDING));
+        }
+        expect(`${sent[0]['traceparent']}`.endsWith('-01')).assertTrue();
+        expect(sent[0]['TraceState']).assertEqual('dd=s:1;o:rum');
+        expect(sent[0]['tracestate'] === undefined).assertTrue();
+        // The host's own options are not written to.
+        expect(stale['TraceState']).assertEqual('foo=bar,not valid');
+        // Negative control: a request that belongs to a trace keeps both headers as they are.
+        expect(sent[1]['traceparent']).assertEqual('00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01');
+        expect(sent[1]['tracestate']).assertEqual('foo=bar');
+      });
+
     it('closingAResourceWithNoKeyIsANoOp',
       TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
         let threw: boolean = false;

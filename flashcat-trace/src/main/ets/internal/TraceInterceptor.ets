@@ -43,8 +43,7 @@ export class TraceInterceptor implements rcp.Interceptor {
           context.request.headers = {};
         }
         setHeaderValue(context.request.headers as Record<string, Object>, 'traceparent', tc.traceparent());
-        setHeaderValue(context.request.headers as Record<string, Object>, 'tracestate',
-          tc.tracestate(headerStringValue(context.request.headers, 'tracestate')));
+        setHeaderValue(context.request.headers as Record<string, Object>, 'tracestate', tc.tracestate());
         if (tc.sampled) {
           publishTraceId(this.core, tc.traceId);
         }

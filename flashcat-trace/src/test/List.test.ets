@@ -30,17 +30,6 @@ export default function testsuite(): void {
       expect(TraceContext.generate(0).tracestate()).assertEqual('dd=s:0;o:rum');
     });
 
-    it('tracestatePreservesOtherVendorEntries', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      expect(TraceContext.generate(100).tracestate('foo=bar,baz=qux'))
-        .assertEqual('dd=s:1;o:rum,foo=bar,baz=qux');
-    });
-
-    it('tracestateReplacesDatadogEntryAndMovesItToFront', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      // W3C: the mutated member leads; other vendors keep their relative order.
-      expect(TraceContext.generate(100).tracestate('foo=bar,dd=s:0;o:rum,baz=qux'))
-        .assertEqual('dd=s:1;o:rum,foo=bar,baz=qux');
-    });
-
     // ---- _dd.span_id decimal encoding (Datadog convention; intake parses base-10) ----
     it('convertsHexSpanIdToUnsignedDecimal', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
       expect(TraceContext.hexToUnsignedDecimalString('0')).assertEqual('0');
@@ -130,15 +119,6 @@ export default function testsuite(): void {
         threw = true;
       }
       expect(threw).assertFalse();
-    });
-
-    // FlashcatHttp merges the generated tracestate onto whatever the request
-    // already carries, so this helper is load-bearing for that path.
-    it('mergeDatadogTracestateKeepsOtherVendorsAndLeads', TestType.FUNCTION | Size.SMALLTEST | Level.LEVEL0, (): void => {
-      expect(TraceContext.mergeDatadogTracestate('', 'dd=s:1;o:rum')).assertEqual('dd=s:1;o:rum');
-      expect(TraceContext.mergeDatadogTracestate('foo=bar', 'dd=s:1;o:rum')).assertEqual('dd=s:1;o:rum,foo=bar');
-      expect(TraceContext.mergeDatadogTracestate('foo=bar,dd=s:0;o:rum', 'dd=s:1;o:rum'))
-        .assertEqual('dd=s:1;o:rum,foo=bar');
     });
   });
 }
